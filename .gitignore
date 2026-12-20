@@ -1,0 +1,14 @@
+# data and products never go in the repository
+*.fits
+*.fits.gz
+*.fit
+*.fz
+*.part
+reduction/
+assess_*/
+# python
+__pycache__/
+*.pyc
+.venv/
+# macOS
+.DS_Store
