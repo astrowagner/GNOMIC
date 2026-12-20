@@ -12,9 +12,11 @@ Usage
     python3 assess_gnomic_data.py [--data-root DIR] [--logs DIR] [--out DIR]
                                   [--workers N] [--no-quicklook] [--deep]
 
-Files are read as a stream, header block by header block, so a ``.gz`` file is decompressed only
-up to the end of its first image HDU (plus one frame for the quick looks). ``--deep`` reads every
-HDU's header, which decompresses all of a ``.gz`` file.
+Files are read as a stream, header block by header block, and only up to the header of the
+frames' HDU (plus one frame for the quick looks). Completeness is checked without reading the
+frames: a plain file's size must reach the end of the frames, and a ``.gz`` file's trailer must
+fit it (``gz_tail_check``). ``--deep`` reads every HDU's header, which decompresses all of a
+``.gz`` file and is slow (seconds per file).
 
 Outputs (in ``--out``, default ``<data root>/../reduction/assess_<UTC time>``)
 -------------------------------------------------------------------------------
@@ -189,8 +191,9 @@ def scan_file(path: str, deep: bool = False, want_frame: bool = False) -> Dict:
     path : str
         GNOMIC FITS file, plain or ``.gz``.
     deep : bool, default False
-        Read every HDU's header; otherwise stop after the first image HDU of 2 or more axes
-        (the frames).
+        Read every HDU's header; otherwise stop at the first image HDU of 2 or more axes (the
+        frames) and check that its data are complete from the file size (plain) or the gzip
+        trailer (``gz_tail_check``), without reading them.
     want_frame : bool, default False
         Also return frame 0 of the frames' HDU.
 
@@ -224,11 +227,11 @@ def scan_file(path: str, deep: bool = False, want_frame: bool = False) -> Dict:
                         out["frame"] = frame_from_bytes(raw, h)
                         size -= nb
                     if not deep:
-                        # check that the data are all there without reading them
-                        if size > 0:
-                            _skip(fh, size - 1, path)
-                            if len(fh.read(1)) < 1:
-                                raise EOFError("file ends inside the frames")
+                        # check that the frames are all there without reading them
+                        if path.endswith(".gz"):
+                            gz_tail_check(path, fh.tell() + size)
+                        else:
+                            _skip(fh, size, path)
                         break
                 _skip(fh, size, path)
                 k += 1
@@ -238,6 +241,43 @@ def scan_file(path: str, deep: bool = False, want_frame: bool = False) -> Dict:
         out["status"] = f"unreadable: {type(exc).__name__}: {exc}"
     out["nhdu_read"] = len(out["headers"])
     return out
+
+
+#: Largest uncompressed size allowed after the frames' HDU (METADATA and statistics HDUs), bytes.
+TAIL_MAX = 64 * 2 ** 20
+
+
+def gz_tail_check(path: str, frames_end: int) -> None:
+    """Check a gzip file's trailer against the end of its frames, reading only its last bytes.
+
+    A complete gzip member ends with ISIZE, the uncompressed size modulo 2**32. The file is
+    taken as complete when ISIZE lies between ``frames_end`` and ``frames_end + TAIL_MAX``
+    (modulo 2**32), that is, when the uncompressed file ends after the frames with at most
+    ``TAIL_MAX`` bytes of further HDUs. A file cut short ends in compressed data, whose last 4
+    bytes pass this test by chance with probability ``TAIL_MAX / 2**32`` (1.6%); the CRC is not
+    checked, as that needs the whole file decompressed (use ``--deep`` for a full read).
+
+    Parameters
+    ----------
+    path : str
+        The ``.gz`` file.
+    frames_end : int
+        Uncompressed byte offset of the end of the frames' HDU data.
+
+    Returns
+    -------
+    None
+        Raises EOFError when the trailer does not fit.
+    """
+    with open(path, "rb") as fh:
+        fh.seek(0, 2)
+        if fh.tell() < 18:
+            raise EOFError("gzip file too short")
+        fh.seek(-4, 2)
+        isize = int.from_bytes(fh.read(4), "little")
+    if (isize - frames_end) % 2 ** 32 > TAIL_MAX:
+        raise EOFError(f"gzip trailer does not fit (ISIZE {isize}, frames end at {frames_end}): "
+                       "file cut short or still arriving")
 
 
 def zlib_error():
@@ -931,7 +971,7 @@ def main(argv: List[str]) -> int:
     last = time.time()
     tasks = [(p, root, a.deep) for p in files]
     pool = ProcessPoolExecutor(a.workers) if a.workers > 1 else None
-    it = pool.map(_scan_task, tasks, chunksize=8) if pool else map(_scan_task, tasks)
+    it = pool.map(_scan_task, tasks, chunksize=2) if pool else map(_scan_task, tasks)
     for i, (row, cards) in enumerate(it, 1):
         rows.append(row)
         for key, (hdu, val) in cards.items():

@@ -179,6 +179,11 @@ def main():
                       "LBT_PARA": 999.0, "GSAVE": "SUBFRAME", "NOMIC_PW": "N11.1"})
     make_file(os.path.join(sat, "GNOMIC_SCIENCE_Procyon_UT20261220_00004.fits"),
               rng.integers(2000, 4000, (3, 1500, 1500)), c)
+    # a .gz copy cut mid-stream, as while a copy is still arriving
+    src = os.path.join(sat, "GNOMIC_SCIENCE_Procyon_UT20261220_00003.fits.gz")
+    b = open(src, "rb").read()
+    os.makedirs(os.path.join(root, "UT20261220_cut"))
+    open(os.path.join(root, "UT20261220_cut", "GNOMIC_SCIENCE_Procyon_UT20261220_00003.fits.gz"), "wb").write(b[:len(b) // 2])
     open(os.path.join(sat, "GNOMIC_SCIENCE_Procyon_UT20261220_00005.fits.part"), "wb").write(b"x")
     open(os.path.join(root, "_incoming", "C", "GNOMIC_X.fits"), "wb").write(b"x")
     open(os.path.join(sat, "notes.txt"), "w").write("hello")
@@ -207,12 +212,14 @@ def main():
     print("ok  data folder unchanged (MD5 of every file)")
 
     rows = list(csv.DictReader(open(os.path.join(out, "files.csv"))))
-    st = {r["name"]: r["status"] for r in rows}
-    assert len(rows) == 13, len(rows)
+    st = {r["name"]: r["status"] for r in rows if r["dir"] != "UT20261220_cut"}
+    st_path = {r["path"]: r["status"] for r in rows}
+    assert len(rows) == 14, len(rows)
     assert st["GNOMIC_SCIENCE_TauCeti_UT20261219_00005.fits"].startswith("truncated"), st
     assert st["GNOMIC_SCIENCE_TauCeti_UT20261219_00006.fits.gz"].startswith("truncated"), st
     assert sum(s == "ok" for s in st.values()) == 11
-    print("ok  13 files, the 2 truncated ones (plain and gz) flagged, staging folder and .part not read")
+    assert st_path["UT20261220_cut/GNOMIC_SCIENCE_Procyon_UT20261220_00003.fits.gz"].startswith("truncated"), st_path
+    print("ok  14 files; the 2 truncated ones and a .gz cut mid-stream flagged; staging folder and .part not read")
     lay = {r["name"]: r["layout"] for r in rows}
     assert lay["GNOMIC_SCIENCE_Procyon_UT20261220_00001.fits.gz"] == "subframe 1500x1500"
     assert lay["GNOMIC_DARK_UT20261219_00010.fits"] == "full"
@@ -222,7 +229,8 @@ def main():
     # Tau Ceti 1-6 one sequence (same settings, consecutive); darks split at the gap 11->13;
     # Procyon 1-3, then 4 (filter change)
     assert got == [("SCIENCE", "TauCeti", "6", "1-6"), ("DARK", "", "2", "10-11"), ("DARK", "", "1", "13-13"),
-                   ("SCIENCE", "Procyon", "3", "1-3"), ("SCIENCE", "Procyon", "1", "4-4")], got
+                   ("SCIENCE", "Procyon", "3", "1-3"), ("SCIENCE", "Procyon", "1", "4-4"),
+                   ("SCIENCE", "Procyon", "1", "3-3")], got
     pro = seqs[3]
     assert float(pro["pa_range_deg"]) == 2.5 and pro["status"] == "ok 3", pro
     assert seqs[4]["pa_range_deg"] == "", "LBT_PARA 999 not left out"
@@ -237,11 +245,25 @@ def main():
     assert "In UT 20261220 files but not UT 20261219" in summ and "NOMIC_PW" in summ
     print("ok  header-card inventory shows the cards new on UT 20261220")
     pngs = sorted(os.listdir(os.path.join(out, "quicklook")))
-    assert pngs == [f"S{i:04d}.png" for i in range(5)], pngs
-    print("ok  5 quick looks written")
+    assert pngs == [f"S{i:04d}.png" for i in range(5)], pngs   # S0005 holds only a cut file
+    print("ok  5 quick looks written; none for the sequence with no complete file")
     lt = open(os.path.join(out, "logs_text.md")).read()
     assert "Tau Ceti nod A" in lt and "Procyon W10um\nLine 2" in lt and "12\tEps Eri" in lt
     print("ok  log text from txt, docx and xlsx; png listed only")
+
+    import time
+    big = os.path.join(work, "big", "GNOMIC_SCIENCE_Big_UT20261220_00001.fits.gz")
+    os.makedirs(os.path.dirname(big))
+    make_file(big, np.tile(rng.integers(2000, 4000, (1, 1024, 4096)), (60, 1, 1)), base, gz=True)
+    t = time.time(); res = ag.scan_file(big); dt_scan = time.time() - t
+    t = time.time()
+    with gzip.open(big) as f:
+        while f.read(2 ** 24):
+            pass
+    dt_full = time.time() - t
+    assert res["status"] == "ok", res["status"]
+    assert dt_scan < 0.05 * dt_full, (dt_scan, dt_full)
+    print(f"ok  60-frame .gz (503 MB): scan {dt_scan:.3f} s against {dt_full:.1f} s to decompress it")
 
     p2 = subprocess.run(cmd, capture_output=True, text=True)
     assert p2.returncode == 2 and "exists" in p2.stderr
