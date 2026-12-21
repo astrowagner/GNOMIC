@@ -263,6 +263,16 @@ def main(argv: List[str]) -> int:
                 variants.append((f"nearest {n}", "nearest", n, js))
         if variants:
             tasks.append((i, variants, stars, t_s, file_k, rad, bool(st["destripe"])))
+    if not tasks:
+        from collections import Counter
+        nstar = Counter(len(s) for s in stars)
+        print("no target coadd has a background at another nod position; nothing written.\n"
+              f"  coadds: {len(rows)}; star images per coadd (count: coadds): {dict(sorted(nstar.items()))}; "
+              f"n_stars setting: {st['n_stars']}\n"
+              f"  nod positions: {len(ss['table'])}; coadds with a position: {sum(1 for x in nod if x >= 0)}\n"
+              "  One position means no nods: reduce with --set bg_mode=spatial. Too few star images per coadd: "
+              "check n_stars (1 if one aperture or overlapped beams) and star_snr_min.", file=sys.stderr)
+        return 2
     print(f"{len(tasks)} targets, {sum(len(t[1]) for t in tasks)} backgrounds; {a.workers} workers", flush=True)
     bad_path = os.path.join(work, "bad_frame.npy")
     ctx = mp.get_context("spawn")
