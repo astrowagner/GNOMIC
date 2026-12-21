@@ -233,6 +233,25 @@ def main():
     lab, tab = nod_positions(seq_st, [{"t_mid_s": float(k), "offsets": {}} for k in range(19)],
                              {"n_stars": 2, "nod_tol": 15.0, "nod_min_coadds": 3})
     assert lab == [0] * 5 + [1] * 5 + [2] * 4 + [0] * 5, lab
+    # good images per aperture: off a main position, at the split line, or too broad are left out
+    from gnomic_reduce.stars import aperture_good
+    gst = {"n_stars": 2, "nod_tol": 15.0, "pos_tol": 30.0, "main_pos_frac": 0.05, "fwhm_max_ratio": 1.5,
+           "split_margin": 40.0, "static_px": 0.1, "static_snr_frac": 0.5}
+    def img(x, y, f=8.0, jit=0.5, snr=500.0):
+        dx, dy = rng.normal(0, jit, 2)
+        return (x + dx, y + dy, snr, 1000.0, f)
+    a_ = lambda: [img(800, 580), img(820, 1175)]
+    b_ = lambda: [img(1240, 578), img(1262, 1177)]
+    seq2 = ([a_() for _ in range(30)] + [b_() for _ in range(30)] + [[img(1050, 610), img(1262, 1177)]]  # SX off
+            + [[img(1240, 578), img(475, 880)]]                                     # DX at the split line
+            + [[img(1240, 578, 20.0), img(1262, 1177)]] + [[img(800, 580)]]        # SX broad; DX missing
+            + [[img(1661.4, 593.1, jit=0.003, snr=180.0), img(1262, 1177)] for _ in range(6)]  # SX: field feature
+            + [[img(800, 580, jit=0.003), img(820, 1175)] for _ in range(4)])     # a steady star is still a star
+    g2, w2, m2 = aperture_good(seq2, gst, split_y=877.0)
+    assert w2[60] == ["position", "ok"] and w2[61] == ["ok", "split"] and w2[62] == ["fwhm", "ok"], w2[60:63]
+    assert w2[63] == ["missing", "missing"] and all(w == ["ok", "ok"] for w in w2[:60]), w2
+    assert all(w == ["fixed", "ok"] for w in w2[64:70]) and all(w == ["ok", "ok"] for w in w2[70:]), w2[64:]
+    assert [len(m) for m in m2] == [2, 2], m2
     print("ok  apertures: SX below DX by detector Y (split found at the gap); the sides nodding at "
           "different times make a nod position of their own")
 
@@ -306,12 +325,28 @@ def main():
     out = os.path.join(work, "reduction", "Synth_UT20261219")
     summ = json.load(open(os.path.join(out, "summary.json")))
     nods = summ["nods"]
-    assert len(nods) == 2, nods
-    for t in nods:
-        want = truth["pos"][t["nod"]]
-        assert np.hypot(*(np.array(t["s1"]) - want[0])) < 1.0 and np.hypot(*(np.array(t["s2"]) - want[1])) < 1.0, t
-        assert t["offsets_agree"] == 1.0
-    print(f"ok  nods: 2 positions at the injected star positions; offsets agree; coadds used {summ['coadds_used']}/{summ['coadds']}")
+    for k in range(2):     # each aperture's main positions are the two injected ones
+        got = sorted(tuple(m[:2]) for m in summ["main_positions"][k])
+        want = sorted(tuple(truth["pos"][j][k]) for j in (0, 1))
+        assert len(got) == 2 and all(np.hypot(g[0] - w[0], g[1] - w[1]) < 1.0 for g, w in zip(got, want)), (k, got, want)
+    for j in (0, 1):
+        t = [t for t in nods if np.hypot(*(np.array(t["s2"]) - truth["pos"][j][1])) < 1.0
+             and np.hypot(*(np.array(t["s1"]) - truth["pos"][j][0])) < 1.0]
+        assert len(t) == 1 and t[0]["offsets_agree"] == 1.0, nods
+    # SX's loop opens at file sx_open_from: those SX images are left out (broad), DX's are all kept
+    crow = list(__import__("csv").DictReader(open(os.path.join(out, "coadds.csv"))))
+    nfile = {int(r["idx"]): int(r["num"]) for r in crow}
+    whys = {int(r["idx"]): json.loads(r["why"]) for r in crow}
+    first_open = min(nfile.values()) + truth["sx_open_from"]
+    sx_open = [i for i in whys if nfile[i] >= first_open]
+    assert sx_open and all(whys[i][0] == "fwhm" for i in sx_open), [whys[i] for i in sx_open]
+    assert all(whys[i][0] == "ok" for i in whys if nfile[i] < first_open), whys
+    assert all(w[1] == "ok" for w in whys.values()), whys
+    assert summ["coadds_used_per_side"]["SX"] == summ["coadds"] - len(sx_open)
+    assert summ["coadds_used_per_side"]["DX"] == summ["coadds"]
+    assert not set(sx_open) & set(summ["sides"]["SX"]["kept_coadds"])
+    print(f"ok  nods and good images: each aperture's 2 main positions at the injected ones; offsets agree; "
+          f"SX left out in the {len(sx_open)} coadds after its loop opened (FWHM), DX kept in all {summ['coadds']}")
     chk = summ["angles"]["header_minus_computed"]
     assert chk["max_abs"] < 0.05, chk
     print(f"ok  angles: header (astropy apparent LST) minus computed (reduce_nomic) max |{chk['max_abs']:.4f}| deg")
@@ -362,6 +397,22 @@ def main():
     assert cli_main([ds_path]) == 2
     assert cli_main([ds_path, "--set", "bg_nn=3"]) == 2
     print("ok  faults: a second run into the same folder and an unknown setting are refused")
+    # redo from the background stage: earlier results moved aside (not deleted), the stage rerun
+    assert cli_main([ds_path, "--redo-from", "background"]) == 2          # needs --resume
+    before_summary = open(os.path.join(out, "summary.json")).read()
+    assert cli_main([ds_path, "--resume", "--redo-from", "background", "--stop-after", "background"]) == 0
+    prev = [d for d in os.listdir(out) if d.startswith("prev_")]
+    assert len(prev) == 1
+    pdir = os.path.join(out, prev[0])
+    assert open(os.path.join(pdir, "summary.json")).read() == before_summary
+    assert os.path.exists(os.path.join(pdir, "work", "state_background.json"))
+    assert os.path.exists(os.path.join(pdir, "work", "state_products.json"))
+    assert not os.path.exists(os.path.join(out, "summary.json"))
+    assert os.path.exists(os.path.join(out, "work", "state_background.json"))
+    assert os.path.exists(os.path.join(out, "work", "state_stars.json"))
+    assert os.path.exists(os.path.join(out, "inventory.csv"))
+    print("ok  redo from background: the later results moved to prev_<UTC>/ intact, background rerun, "
+          "stars and inventory kept")
     print("all checks passed; work folder", work)
 
 

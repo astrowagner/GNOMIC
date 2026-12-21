@@ -5,7 +5,8 @@ skips a stage whose state exists, so a run can continue or be redone from a late
 
 1. ``inventory``   files and header values (``inventory.csv``)
 2. ``coadd``       dark-subtracted coadds (``work/coadds.f32``)
-3. ``stars``       star images per coadd and nod positions (``nods.csv``)
+3. ``stars``       star images per coadd, their FWHM, which are good per aperture, and nod
+                   positions (``nods.csv``)
 4. ``angles``      parallactic angle per coadd
 5. ``background``  background subtraction, destriping, bad-pixel fill and the cuts
 6. ``products``    reduce_nomic's align, center, pre-clean, binning, clean and products per aperture
@@ -171,7 +172,47 @@ def md5(path: str) -> str:
     return h.hexdigest()
 
 
-def run(st: Dict, resume: bool = False, stop_after: Optional[str] = None) -> Dict:
+def set_aside(out: str, stage: str, log=print) -> str:
+    """Move a stage's results and every later one's into a dated folder, so they are redone.
+
+    Parameters
+    ----------
+    out : str
+        The dataset's output folder.
+    stage : str
+        First stage to redo: "stars", "angles", "background" or "products".
+    log : callable, default print
+        Progress output.
+
+    Returns
+    -------
+    dest : str
+        ``<out>/prev_<UTC>/``, which receives ``work/state_<stage>.json`` of that stage and the
+        later ones and every file at the top of ``out`` except ``run.log``,
+        ``inventory.csv`` and the ``settings_*.json`` files (``nods.csv``, products, tables, figure and MD5SUMS all come
+        from the stars stage or later). Nothing is deleted.
+    """
+    order = ["stars", "angles", "background", "products"]
+    if stage not in order:
+        raise ValueError(f"cannot redo from {stage!r}; choose one of {order}")
+    dest = os.path.join(out, f"prev_{time.strftime('%Y%m%dT%H%M%S', time.gmtime())}")
+    os.makedirs(os.path.join(dest, "work"), exist_ok=False)
+    moved = []
+    for sname in order[order.index(stage):]:
+        p = os.path.join(out, "work", f"state_{sname}.json")
+        if os.path.exists(p):
+            os.replace(p, os.path.join(dest, "work", os.path.basename(p)))
+            moved.append(f"work/{os.path.basename(p)}")
+    for name in sorted(os.listdir(out)):
+        p = os.path.join(out, name)
+        if os.path.isfile(p) and name not in ("run.log", "inventory.csv") and not name.startswith("settings_"):
+            os.replace(p, os.path.join(dest, name))
+            moved.append(name)
+    log(f"redo from {stage}: moved {len(moved)} files to {dest}: {moved}")
+    return dest
+
+
+def run(st: Dict, resume: bool = False, stop_after: Optional[str] = None, redo_from: Optional[str] = None) -> Dict:
     """Reduce one dataset.
 
     Parameters
@@ -183,6 +224,9 @@ def run(st: Dict, resume: bool = False, stop_after: Optional[str] = None) -> Dic
         stops if the output folder exists.
     stop_after : str, optional
         Last stage to run (one of ``STAGES``).
+    redo_from : str, optional
+        With ``resume``: first stage to redo ("stars" or later); its results and the later
+        stages' are first moved aside (``set_aside``).
 
     Returns
     -------
@@ -193,11 +237,15 @@ def run(st: Dict, resume: bool = False, stop_after: Optional[str] = None) -> Dic
     work = os.path.join(out, "work")
     if os.path.exists(out) and not resume:
         raise FileExistsError(f"{out} exists; use --resume to continue it, or another --set dataset=NAME")
-    if os.path.exists(os.path.join(out, "summary.json")):
+    if os.path.exists(os.path.join(out, "summary.json")) and not redo_from:
         raise FileExistsError(f"{out}/summary.json exists: this dataset is finished")
+    if redo_from and not resume:
+        raise FileExistsError("--redo-from needs --resume (it continues an existing run)")
     os.makedirs(work, exist_ok=True)
     log = Log(os.path.join(out, "run.log"))
     log(f"gnomic_reduce {__version__}: {st['dataset']} -> {out}; {st['workers']} workers")
+    if redo_from:
+        set_aside(out, redo_from, log)
     with open(os.path.join(out, f"settings_{time.strftime('%Y%m%dT%H%M%S')}.json"), "x") as fh:
         json.dump({k: v for k, v in st.items()}, fh, indent=1, default=str)
 
@@ -252,6 +300,24 @@ def run(st: Dict, resume: bool = False, stop_after: Optional[str] = None) -> Dic
             w.writeheader()
             w.writerows(table)
     found, nod, table = sstate["stars"], sstate["nod"], sstate["table"]
+    if "why" not in sstate:     # also for a stars state from before the per-aperture test
+        split_y = None
+        sp = os.path.join(work, "aperture_split.json")
+        if os.path.exists(sp):
+            with open(sp) as fh:
+                split_y = json.load(fh)["split_y"]
+        if not any(len(q) > 4 for s in found for q in s):
+            log("stars: this stars state has no FWHM per image (made before it was measured); the FWHM test "
+                "is skipped. Redo the stage with --redo-from stars to apply it")
+        good, why, mains = stars.aperture_good(found, st, split_y)
+        sstate.update(good=good, why=why, mains=mains)
+        _save(work, "stars", sstate)
+    why, mains = sstate["why"], sstate["mains"]
+    from collections import Counter
+    for k, side in enumerate(st["sides"][:int(st["n_stars"])]):
+        fws = [s[k][4] for s, w in zip(found, why) if w[k] == "ok" and len(s[k]) > 4]
+        fmed = f", median FWHM {np.nanmedian(fws):.1f} px" if fws else ""
+        log(f"stars: {side}: {dict(Counter(w[k] for w in why))}{fmed}; main positions (x, y, images): {mains[k]}")
     nstar = sum(1 for s in found if len(s) >= int(st["n_stars"]))
     log(f"stars: {nstar}/{len(rows)} coadds with {st['n_stars']} star images; {len(table)} nod positions; "
         f"{sum(1 for x in nod if x < 0)} coadds without a position")
@@ -260,8 +326,9 @@ def run(st: Dict, resume: bool = False, stop_after: Optional[str] = None) -> Dic
         log(f"  nod {t['nod']}: {t['n_coadds']} coadds, {nm[0]} at {t['s1']}"
             + (f", {nm[1]} at {t['s2']}" if "s2" in t and len(nm) > 1 else "")
             + f", offsets {t['offsets']} ({100 * t['offsets_agree']:.0f}% agree)")
-    if st["bg_mode"] == "nod" and len(table) < 2:
-        log("stars: fewer than 2 nod positions: set bg_mode=spatial (--set bg_mode=spatial) and --resume")
+    if st["bg_mode"] == "nod" and any(len(m) < 2 for m in mains):
+        log("stars: an aperture has fewer than 2 main positions (no nodding): set bg_mode=spatial "
+            "(--set bg_mode=spatial) and --resume")
         return {"stage": "stars", "nods": len(table)}
     if done("stars"):
         return {"stage": "stars", "nods": len(table)}
@@ -281,23 +348,25 @@ def run(st: Dict, resume: bool = False, stop_after: Optional[str] = None) -> Dic
     # 5. background and cuts
     bstate = _load(work, "background")
     if bstate is None:
-        cut_paths, diag = background.run(stack_path, shape, rows, found, nod, cal["bad"], cal["quads"], st, work, log=log)
+        cut_paths, diag = background.run(stack_path, shape, rows, found, why, cal["bad"], cal["quads"], st, work, log=log)
         bstate = {"cut_paths": cut_paths, "diag": diag}
         _save(work, "background", bstate)
     cut_paths, diag = bstate["cut_paths"], bstate["diag"]
-    from collections import Counter
-    log(f"background: {dict(Counter(d['status'] for d in diag))}")
+    for k, side in enumerate(st["sides"][:int(st["n_stars"])]):
+        log(f"background: {side}: {dict(Counter(d['status_sides'][k] for d in diag))}")
     if done("background"):
         return {"stage": "background"}
 
     # 6. products
-    use = [i for i, d in enumerate(diag) if d["status"] == "ok" and np.isfinite(rows[i]["angle"])]
-    log(f"products: {len(use)} coadds with background and angle")
+    uses = [[i for i, d in enumerate(diag) if d["status_sides"][k] == "ok" and np.isfinite(rows[i]["angle"])]
+            for k in range(int(st["n_stars"]))]
+    use = sorted(set(i for u in uses for i in u))
     pstate = _load(work, "products") or {}
     for k, side in enumerate(st["sides"][:int(st["n_stars"])]):
+        log(f"products: {side}: {len(uses[k])} coadds with a good image, background and angle")
         if side in pstate:
             continue
-        pstate[side] = products.run_side(side, cut_paths[k], len(rows), use, rows, st, out,
+        pstate[side] = products.run_side(side, cut_paths[k], len(rows), uses[k], rows, st, out,
                                          f"{st['dataset']}_{side}", log=log)
         _save(work, "products", pstate)
 
@@ -305,17 +374,21 @@ def run(st: Dict, resume: bool = False, stop_after: Optional[str] = None) -> Dic
     import csv
     with open(os.path.join(out, "coadds.csv"), "x", newline="") as fh:
         cols = ["idx", "num", "name", "i0", "n", "t_mid", "t_mid_s", "exptime_s", "angle", "angle_src",
-                "angle_computed", "nod", "stars", "bg", "resid_sigma", "status", "sat_px", "max_raw"]
+                "angle_computed", "nod", "stars", "why", "bg", "resid_sigma", "status", "sat_px", "max_raw"]
         w = csv.DictWriter(fh, fieldnames=cols)
         w.writeheader()
         for i, r in enumerate(rows):
             w.writerow({**{c: r.get(c) for c in cols}, "nod": nod[i], "stars": json.dumps(found[i]),
-                        "bg": json.dumps(diag[i].get("bg")), "resid_sigma": diag[i].get("resid_sigma"),
-                        "status": diag[i]["status"]})
+                        "why": json.dumps(why[i]), "bg": json.dumps(diag[i].get("bg")),
+                        "resid_sigma": json.dumps(diag[i].get("resid_sigma_sides")),
+                        "status": json.dumps(diag[i]["status_sides"])})
     summary = {"dataset": st["dataset"], "version": __version__, "files": len(files),
                "first_file": files[0].name, "last_file": files[-1].name, "coadds": len(rows),
-               "coadds_used": len(use), "coadds_saturated": nsat, "nods": table, "angles": astate["check"],
-               "background": dict(Counter(d["status"] for d in diag)),
+               "coadds_used": len(use), "coadds_used_per_side": {s: len(u) for s, u in zip(st["sides"], uses)},
+               "coadds_saturated": nsat, "nods": table, "main_positions": mains, "angles": astate["check"],
+               "image_verdicts": {s: dict(Counter(w[k] for w in why)) for k, s in enumerate(st["sides"][:len(mains)])},
+               "background": {s: dict(Counter(d["status_sides"][k] for d in diag))
+                              for k, s in enumerate(st["sides"][:int(st["n_stars"])])},
                "resid_sigma_median": float(np.nanmedian([d.get("resid_sigma", np.nan) for d in diag])),
                "sides": pstate, "argv": sys.argv}
     with open(os.path.join(out, "summary.json"), "x") as fh:

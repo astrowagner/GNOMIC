@@ -3,7 +3,7 @@
 Usage
 -----
     reduce-gnomic DATASET [--set NAME=VALUE ...] [--workers N] [--files FIRST LAST]
-                  [--resume] [--stop-after STAGE] [--dry-run]
+                  [--resume [--redo-from STAGE]] [--stop-after STAGE] [--dry-run]
 
 DATASET names a JSON file in ``gnomic_reduce/config/datasets/`` (or is a path to one), which
 holds the dataset's settings (folder, kind, target, files, dark, mask, coordinates). ``--set``
@@ -62,6 +62,8 @@ def main(argv: List[str]) -> int:
     ap.add_argument("--files", type=int, nargs=2, metavar=("FIRST", "LAST"))
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--stop-after", choices=["inventory", "coadd", "stars", "angles", "background", "products"])
+    ap.add_argument("--redo-from", choices=["stars", "angles", "background", "products"],
+                    help="with --resume: move this stage's results and the later ones aside (prev_<UTC>/) and redo them")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
     path = dataset_json_path(a.dataset)
@@ -99,8 +101,8 @@ def main(argv: List[str]) -> int:
         return 0
     from .pipeline import run
     try:
-        run(st, resume=a.resume, stop_after=a.stop_after)
-    except (FileExistsError, FileNotFoundError) as exc:
+        run(st, resume=a.resume, stop_after=a.stop_after, redo_from=a.redo_from)
+    except (FileExistsError, FileNotFoundError, ValueError) as exc:
         print(exc, file=sys.stderr)
         return 2
     return 0

@@ -1,12 +1,16 @@
 """Background subtraction from the other nod position, then destriping, bad-pixel fill and cut.
 
-This stage replaces reduce_nomic's chop subtraction and sky rounds. For each coadd:
+This stage replaces reduce_nomic's chop subtraction and sky rounds. It works per aperture: an
+aperture's image is reduced only where it is good (``stars.aperture_good``), and its background
+is chosen from where that aperture's star is, whatever the other aperture is doing. For each
+coadd and good aperture:
 
 1. **Background.** ``bg_mode = "nod"``: the per-pixel median of the ``bg_n`` coadds nearest in
-   time that are at another nod position, at least ``bg_min_gap`` files away, within
-   ``bg_max_dt_min`` minutes, and whose star images all lie more than 2 x ``star_mask_radius``
-   from this coadd's, with each background coadd's own star images masked (NaN) within
-   ``star_mask_radius``. ``bg_mode = "spatial"`` (no nods): the coadd blurred with a Gaussian of
+   time in which this aperture's image is good and lies more than 2 x ``star_mask_radius`` from
+   its image here, and no image of theirs lies that close to it, at least ``bg_min_gap`` files
+   away and within ``bg_max_dt_min`` minutes, with each background coadd's own star images
+   masked (NaN) within ``star_mask_radius``. Where both apertures get the same background
+   coadds, the frame is processed once. ``bg_mode = "spatial"`` (no nods): the coadd blurred with a Gaussian of
    sigma ``bg_spatial_sigma``, its stars masked, by normalized convolution.
 2. **Destriping** (``destripe``): a detector X column within one quadrant is one row as read
    (``layout``), so each column of each quadrant has its median subtracted, over good pixels
@@ -33,20 +37,22 @@ from .stars import nblur
 _G: Dict = {}
 
 
-def choose_background(i: int, t_s: np.ndarray, file_k: np.ndarray, nod: Sequence[int],
+def choose_background(i: int, k: int, t_s: np.ndarray, file_k: np.ndarray, good: Sequence[Sequence[bool]],
                       stars: Sequence[List], st: Dict) -> List[int]:
-    """Choose the background coadds of one coadd.
+    """Choose the background coadds of one coadd's aperture.
 
     Parameters
     ----------
     i : int
         Coadd index.
+    k : int
+        Aperture index (0 = SX, 1 = DX with the aperture split).
     t_s : ndarray, shape (n,)
         Mid-time of every coadd, seconds.
     file_k : ndarray of int, shape (n,)
         Index of every coadd's file, in time order.
-    nod : sequence of int
-        Nod position of every coadd (-1 = none).
+    good : sequence of sequence of bool
+        Per coadd and aperture, whether the image is good (``stars.aperture_good``).
     stars : sequence of list
         Star images of every coadd.
     st : dict
@@ -55,25 +61,25 @@ def choose_background(i: int, t_s: np.ndarray, file_k: np.ndarray, nod: Sequence
     Returns
     -------
     js : list of int
-        Up to ``bg_n`` coadd indices, nearest in time first; empty when none qualifies.
+        Up to ``bg_n`` coadd indices, nearest in time first: coadds whose aperture-k image is
+        good and more than 2 x ``star_mask_radius`` from this one's, with no image of theirs
+        that close to it. Empty when this image is not good or none qualifies.
     """
-    if nod[i] < 0:
+    if not good[i][k]:
         return []
     sep = 2.0 * float(st["star_mask_radius"])
     dt = np.abs(t_s - t_s[i])
     order = np.argsort(dt, kind="stable")
-    mine = np.array([s[:2] for s in stars[i]]) if stars[i] else np.zeros((0, 2))
+    mine = np.array(stars[i][k][:2], float)
     out = []
     for j in order:
         if dt[j] > 60.0 * float(st["bg_max_dt_min"]):
             break
-        if nod[j] < 0 or nod[j] == nod[i] or abs(int(file_k[j]) - int(file_k[i])) < int(st["bg_min_gap"]):
+        if j == i or not good[j][k] or abs(int(file_k[j]) - int(file_k[i])) < int(st["bg_min_gap"]):
             continue
-        theirs = np.array([s[:2] for s in stars[j]]) if stars[j] else np.zeros((0, 2))
-        if mine.size and theirs.size:
-            d = np.hypot(mine[:, None, 0] - theirs[None, :, 0], mine[:, None, 1] - theirs[None, :, 1])
-            if d.min() <= sep:
-                continue
+        theirs = np.array([s[:2] for s in stars[j]], float)
+        if np.hypot(theirs[:, 0] - mine[0], theirs[:, 1] - mine[1]).min() <= sep:
+            continue
         out.append(int(j))
         if len(out) >= int(st["bg_n"]):
             break
@@ -278,43 +284,60 @@ def _task(args) -> List[Dict]:
     Parameters
     ----------
     args : tuple
-        ``(items, stars, keep_full)``: (coadd index, background indices) pairs, every coadd's
-        star images, and coadd indices whose processed frame is saved whole for the check figure
-        (``.npy`` paths given as values).
+        ``(items, stars, keep_full)``: (coadd index, [why per aperture], [background indices
+        per aperture]) triples, every coadd's star images, and coadd indices whose processed
+        frame (first good aperture) is saved whole for the check figure (``.npy`` paths given as
+        values).
 
     Returns
     -------
     rows : list of dict
-        Per coadd: ``idx``, ``status``, ``bg``, ``resid_sigma``, ``n_bg`` and ``cut0`` (cut
-        origins (x0, y0) per aperture).
+        Per coadd: ``idx``, ``status`` ("ok" when any aperture was cut, else the first
+        aperture's reason), ``status_sides`` (per aperture: "ok", ``stars.aperture_good``'s
+        reason, or "no background"), ``bg`` (background indices per aperture), ``resid_sigma``
+        (per aperture, ADU, NaN where not cut), ``n_bg`` and ``cut0`` (cut origins (x0, y0) per
+        aperture, None where not cut).
     """
     items, stars, keep_full = args
     st = _G["st"]
     r = int(st["radius"])
     out = []
-    for i, js in items:
-        row = {"idx": i, "bg": list(js), "status": "ok", "cut0": []}
-        if len(stars[i]) < int(st["n_stars"]) or (st["bg_mode"] != "spatial" and not js):
-            row["status"] = "no stars" if len(stars[i]) < int(st["n_stars"]) else "no background"
-            for c in _G["cuts"]:
-                c[i] = np.nan
-            out.append(row)
-            continue
-        sub, diag = subtract_one(i, js, stars, st, _G["stack"], _G["bad"], _G["quads"], _G["fix"])
-        row.update(diag)
+    for i, why, jss in items:
+        row = {"idx": i, "bg": [list(js) for js in jss], "status_sides": [], "cut0": [],
+               "resid_sigma_sides": [], "n_bg": [len(js) for js in jss]}
+        done: Dict = {}
+        saved = False
         for k, c in enumerate(_G["cuts"]):
+            js = jss[k]
+            if why[k] != "ok" or (st["bg_mode"] != "spatial" and not js):
+                row["status_sides"].append(why[k] if why[k] != "ok" else "no background")
+                row["cut0"].append(None)
+                row["resid_sigma_sides"].append(float("nan"))
+                c[i] = np.nan
+                continue
+            key = tuple(js)
+            if key not in done:
+                done[key] = subtract_one(i, js, stars, st, _G["stack"], _G["bad"], _G["quads"], _G["fix"])
+            sub, diag = done[key]
             x, y = stars[i][k][:2]
             c[i], x0, y0 = cut(sub, x, y, r)
+            row["status_sides"].append("ok")
             row["cut0"].append([x0, y0])
-        if i in keep_full:
-            np.save(keep_full[i], sub)
+            row["resid_sigma_sides"].append(diag["resid_sigma"])
+            if i in keep_full and not saved:
+                np.save(keep_full[i], sub)
+                saved = True
+        ok = [v for v in row["status_sides"] if v == "ok"]
+        row["status"] = "ok" if ok else row["status_sides"][0]
+        fin = [v for v in row["resid_sigma_sides"] if np.isfinite(v)]
+        row["resid_sigma"] = float(np.median(fin)) if fin else float("nan")
         out.append(row)
     for c in _G["cuts"]:
         c.flush()
     return out
 
 
-def run(stack_path: str, shape: Tuple[int, int, int], rows: List[Dict], stars: Sequence[List], nod: Sequence[int],
+def run(stack_path: str, shape: Tuple[int, int, int], rows: List[Dict], stars: Sequence[List], why: Sequence[List[str]],
         bad: Optional[np.ndarray], quads: np.ndarray, st: Dict, work: str, log=print) -> Tuple[List[str], List[Dict]]:
     """Run the stage over every coadd.
 
@@ -328,8 +351,8 @@ def run(stack_path: str, shape: Tuple[int, int, int], rows: List[Dict], stars: S
         Coadd rows (``coadd.plan``).
     stars : sequence of list
         Star images per coadd.
-    nod : sequence of int
-        Nod position per coadd.
+    why : sequence of list of str
+        Per coadd and aperture, ``stars.aperture_good``'s verdict ("ok" = good).
     bad : ndarray of bool, shape (ny, nx), or None
         Bad pixels.
     quads : ndarray of int, shape (ny, nx)
@@ -369,12 +392,17 @@ def run(stack_path: str, shape: Tuple[int, int, int], rows: List[Dict], stars: S
     np.save(quads_path, quads)
     t_s = np.array([rw["t_mid_s"] for rw in rows])
     file_k = np.array([rw["file"] for rw in rows])
-    bgs = [choose_background(i, t_s, file_k, nod, stars, st) if st["bg_mode"] != "spatial" else []
-           for i in range(n)]
-    good = [i for i in range(n) if nod[i] >= 0]
-    keep_full = {i: os.path.join(work, f"check_sub_{i:05d}.npy") for i in (good[:1] + good[len(good) // 2:len(good) // 2 + 1])}
+    nk = int(st["n_stars"])
+    good = [[w == "ok" for w in why[i]] for i in range(n)]
+    bgs = [[choose_background(i, k, t_s, file_k, good, stars, st) if st["bg_mode"] != "spatial" else []
+            for k in range(nk)] for i in range(n)]
+    for k in range(nk):
+        nb = sum(1 for i in range(n) if good[i][k] and not bgs[i][k] and st["bg_mode"] != "spatial")
+        log(f"  background: {st['sides'][k]}: {sum(g[k] for g in good)} good images, {nb} without a background")
+    anyg = [i for i in range(n) if any(good[i])]
+    keep_full = {i: os.path.join(work, f"check_sub_{i:05d}.npy") for i in (anyg[:1] + anyg[len(anyg) // 2:len(anyg) // 2 + 1])}
     blocks = [list(range(a, min(a + 8, n))) for a in range(0, n, 8)]
-    tasks = [([(i, bgs[i]) for i in b], stars, {i: keep_full[i] for i in b if i in keep_full}) for b in blocks]
+    tasks = [([(i, list(why[i]), bgs[i]) for i in b], stars, {i: keep_full[i] for i in b if i in keep_full}) for b in blocks]
     diag: List[Dict] = [None] * n
     ctx = mp.get_context("spawn")
     with ProcessPoolExecutor(max_workers=max(1, min(st["workers"], len(tasks))), mp_context=ctx,

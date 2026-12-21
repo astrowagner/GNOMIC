@@ -21,9 +21,21 @@ the midpoint of the two groups (two-means) of the Y positions of the two brighte
 24 coadds spread over the sequence. A coadd missing either image has none. With another
 ``n_stars`` the images are ordered by detector X.
 
-Nod positions: coadds whose star images all lie within ``nod_tol`` pixels of a running cluster
-center (each image of its own aperture's) belong to that position, so the two sides nodding at
-different times make positions of their own. Positions with fewer than ``nod_min_coadds`` coadds are strays and
+Each image's FWHM is measured (``image_fwhm``) on the background-subtracted coadd.
+
+Good images (``aperture_good``), per aperture: an image is good when the coadd has all
+``n_stars`` images, it lies more than ``split_margin`` from the SX/DX split, its FWHM is at most
+``fwhm_max_ratio`` times the aperture's median, and it lies within ``pos_tol`` of one of the
+aperture's main positions (running clusters of ``nod_tol``, over the images that pass the first
+tests, that hold at least ``main_pos_frac`` of them). A cluster of 3 or more images whose
+positions scatter by less than ``static_px`` (standard deviation in x or y) and whose median
+peak S/N is below ``static_snr_frac`` of the aperture's is a fixed field feature, not the star:
+its images are left out and it is no main position. So an aperture whose AO loop opened (a broad, wandering image) is left out while
+the other aperture is kept; the background stage works per aperture on the good images.
+
+Nod positions (``nod_positions``, for the log and tables): coadds whose star images all lie
+within ``nod_tol`` pixels of a running cluster center (each image of its own aperture's) belong
+to that position, so the two sides nodding at different times make positions of their own. Positions with fewer than ``nod_min_coadds`` coadds are strays and
 are left out. Where the headers carry telescope offsets, each position's most common rounded
 offset is reported with the share of its coadds that agree.
 """
@@ -31,6 +43,7 @@ from __future__ import annotations
 
 import json
 import multiprocessing as mp
+import warnings
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from typing import Dict, List, Sequence, Tuple
@@ -149,7 +162,7 @@ def find_stars(img: np.ndarray, st: Dict, allowed: np.ndarray = None) -> List[Tu
     Returns
     -------
     stars : list of (x, y, snr, peak)
-        Up to ``n_stars`` images ordered by x: position in the coadd's pixels (the 3 x 3
+        Up to ``n_stars`` images ordered by x (``run`` adds each image's FWHM as a fifth value): position in the coadd's pixels (the 3 x 3
         intensity-weighted centroid of the smoothed peak), peak S/N and peak value of the
         smoothed high-passed image.
     """
@@ -247,6 +260,112 @@ def aperture_split(ys: Sequence[float], min_gap: float) -> float:
     return 0.5 * (lo + hi) if hi - lo >= min_gap else float("nan")
 
 
+def image_fwhm(img: np.ndarray, x: float, y: float, half: int = 30) -> float:
+    """FWHM of the star image at one position of a background-subtracted coadd.
+
+    Parameters
+    ----------
+    img : ndarray, shape (ny, nx)
+        Coadd after ``sub_background``, NaN at bad pixels.
+    x, y : float
+        Image position, pixels.
+    half : int, default 30
+        Half size of the square cut around it, pixels.
+
+    Returns
+    -------
+    fwhm : float
+        ``products.measure_fwhm`` of the cut minus its NaN-ignoring median, pixels; NaN when it
+        cannot be measured.
+    """
+    from .products import measure_fwhm
+    ny, nx = img.shape
+    xi, yi = int(round(x)), int(round(y))
+    c = img[max(yi - half, 0):min(yi + half + 1, ny), max(xi - half, 0):min(xi + half + 1, nx)].astype(float)
+    if not np.isfinite(c).any():
+        return float("nan")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        c = c - np.nanmedian(c)
+    f = measure_fwhm(c, r_max=half)
+    return float("nan") if f is None else float(f)
+
+
+def aperture_good(stars: Sequence[List], st: Dict, split_y: float = None) -> Tuple[List[List[bool]], List[List[str]], List[List]]:
+    """Decide which aperture images are good enough to reduce.
+
+    Parameters
+    ----------
+    stars : sequence of list
+        Per coadd, its star images (``run``): (x, y, snr, peak[, fwhm]).
+    st : dict
+        Settings ``n_stars``, ``nod_tol``, ``pos_tol``, ``main_pos_frac``, ``fwhm_max_ratio``,
+        ``split_margin``, ``static_px``, ``static_snr_frac``.
+    split_y : float, optional
+        Detector Y of the SX/DX split; None skips the split test.
+
+    Returns
+    -------
+    good : list of list of bool
+        Per coadd, one flag per aperture.
+    why : list of list of str
+        Per coadd and aperture: "ok", "missing", "split" (at the split line), "fwhm" (broader
+        than allowed), "fixed" (a field feature that does not move) or "position" (away from
+        every main position). The first failing test is named, in that order.
+    mains : list of list
+        Per aperture, its main positions as [x, y, n_images]: running clusters (``nod_tol``) of
+        the images that pass the split and FWHM tests, holding at least ``main_pos_frac`` of them.
+    """
+    nst = int(st["n_stars"])
+    n = len(stars)
+    why = [["missing"] * nst for _ in range(n)]
+    mains: List[List] = []
+    for k in range(nst):
+        idx = [i for i in range(n) if len(stars[i]) >= nst]
+        pos = {i: np.array(stars[i][k][:2], float) for i in idx}
+        fw = {i: (float(stars[i][k][4]) if len(stars[i][k]) > 4 and stars[i][k][4] is not None else float("nan"))
+              for i in idx}
+        finite = [v for v in fw.values() if np.isfinite(v)]
+        fmed = float(np.median(finite)) if finite else float("nan")
+        for i in idx:
+            if split_y is not None and abs(pos[i][1] - float(split_y)) <= float(st["split_margin"]):
+                why[i][k] = "split"
+            elif np.isfinite(fmed) and not (fw[i] <= float(st["fwhm_max_ratio"]) * fmed):
+                why[i][k] = "fwhm"
+            else:
+                why[i][k] = "ok"
+        sharp = [i for i in idx if why[i][k] == "ok"]      # main positions from sharp images only
+        centers, members = [], []
+        for i in sharp:
+            d = [float(np.hypot(*(pos[i] - c))) for c in centers]
+            if d and min(d) <= float(st["nod_tol"]):
+                j = int(np.argmin(d))
+                members[j].append(i)
+                centers[j] = np.median([pos[m] for m in members[j]], axis=0)
+            else:
+                centers.append(pos[i].copy())
+                members.append([i])
+        need = float(st["main_pos_frac"]) * max(len(sharp), 1)
+        snr_med = float(np.median([stars[i][k][2] for i in sharp])) if sharp else 0.0
+        main, static = [], []
+        for j, m in enumerate(members):
+            spread = float(np.max(np.std([pos[q] for q in m], axis=0))) if len(m) > 1 else 0.0
+            faint = float(np.median([stars[q][k][2] for q in m])) < float(st["static_snr_frac"]) * snr_med
+            if len(m) >= 3 and spread < float(st["static_px"]) and faint:
+                static.append(j)              # a field feature: it does not move and is fainter than the star
+            elif len(m) >= need:
+                main.append((centers[j], len(m)))
+        mains.append([[round(float(c[0]), 2), round(float(c[1]), 2), m] for c, m in main])
+        for j in static:
+            for i in members[j]:
+                why[i][k] = "fixed"
+        for i in sharp:
+            if why[i][k] == "ok" and not any(np.hypot(*(pos[i] - c)) <= float(st["pos_tol"]) for c, _ in main):
+                why[i][k] = "position"
+    good = [[w == "ok" for w in row] for row in why]
+    return good, why, mains
+
+
 def _stars_task(args) -> List[Tuple[int, List]]:
     """Find the stars in a block of coadds (worker).
 
@@ -273,10 +392,8 @@ def _stars_task(args) -> List[Tuple[int, List]]:
             img[bad] = np.nan
         if bg is not None:
             img = sub_background(img, bg, allowed)
-        if split_y is None:
-            res.append((int(i), find_stars(img, st, allowed)))
-        else:
-            res.append((int(i), find_apertures(img, st, allowed, split_y)))
+        found = find_stars(img, st, allowed) if split_y is None else find_apertures(img, st, allowed, split_y)
+        res.append((int(i), [tuple(f) + (image_fwhm(img, f[0], f[1]),) for f in found]))
     return res
 
 

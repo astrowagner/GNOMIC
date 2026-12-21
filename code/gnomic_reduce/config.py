@@ -55,6 +55,12 @@ GNOMIC_DEFAULTS: Dict[str, Any] = {
     "aperture_split_y": None,   # detector Y between SX (below) and DX (above); None = found from the data
     "nod_tol": 15.0,            # star positions within this many pixels belong to one nod position
     "nod_min_coadds": 3,        # a nod position needs this many coadds; others are strays (dropped)
+    "pos_tol": 30.0,            # an aperture's image is good only within this many px of one of its main positions
+    "main_pos_frac": 0.05,      # a main position holds at least this share of the aperture's images
+    "fwhm_max_ratio": 1.5,      # an image is good only with FWHM at most this times the aperture's median FWHM
+    "split_margin": 40.0,       # images within this many px of the SX/DX split are not stars
+    "static_px": 0.1,           # 3+ images at one place scattering less than this (px), and faint, are a field feature
+    "static_snr_frac": 0.5,     # ... faint: median peak S/N below this share of the aperture's median
     # background
     "bg_mode": "nod",           # "nod": other nod position(s); "spatial": smooth background only
     "bg_n": 5,                  # coadds of the other nod(s) in the background median

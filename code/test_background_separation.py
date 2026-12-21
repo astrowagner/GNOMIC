@@ -2,17 +2,19 @@
 """Test how far away in time the background files should be, on a GNOMIC dataset.
 
 Runs on the work folder of a reduction that has finished its ``stars`` stage
-(``reduce-gnomic DATASET --stop-after stars``), reading its coadds, star positions and nod
-positions; it writes nothing there.
+(``reduce-gnomic DATASET --stop-after stars``), reading its coadds, star positions and which
+aperture images are good (``stars.aperture_good``); it writes nothing there.
 
-For each target coadd (every ``--step``-th coadd that has a nod position, at most
+Only coadds with both apertures good take part, as targets and as backgrounds, and a background
+coadd qualifies only when none of its star images lies within 2 x ``star_mask_radius`` of any of
+the target's (the other nod). For each target coadd (every ``--step``-th, at most
 ``--max-targets``), the background is made in two ways, each followed by the reduction's own
 bad-pixel masking and destriping (``background.destripe``):
 
-- **Single file, by separation:** the coadd of the other nod position whose file is exactly
-  s files away (s in ``--seps``, default 1 2 3 5 10 20), the nearest in time of those.
-- **Nearest N:** the per-pixel median of the N coadds of the other nod position nearest in
-  time (N in ``--nearest``, default 1 3 5 10), at least one file away, as ``bg_mode=nod`` does.
+- **Single file, by separation:** a qualifying coadd whose file is exactly s files away (s in
+  ``--seps``, default 1 2 3 5 10 20), the nearest in time of those.
+- **Nearest N:** the per-pixel median of the N qualifying coadds nearest in time (N in
+  ``--nearest``, default 1 3 5 10), at least one file away.
 
 Each result is scored around both star images, with every star image of the target and its
 background coadds masked within 1 FWHM except the star scored (FWHM measured on the target):
@@ -50,7 +52,8 @@ from typing import Dict, List
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from gnomic_reduce.background import choose_background, destripe, disk_mask  # noqa: E402
+from gnomic_reduce.background import destripe, disk_mask  # noqa: E402
+from gnomic_reduce.stars import aperture_good  # noqa: E402
 from gnomic_reduce.badpix import robust_sigma  # noqa: E402
 from gnomic_reduce.config import MAX_WORKERS  # noqa: E402
 from gnomic_reduce.layout import quadrant_map  # noqa: E402
@@ -237,7 +240,13 @@ def main(argv: List[str]) -> int:
     ss = json.load(open(need[2]))
     settings = sorted(f for f in os.listdir(a.reduction) if f.startswith("settings_"))
     st = json.load(open(os.path.join(a.reduction, settings[-1])))
-    stars, nod = ss["stars"], ss["nod"]
+    stars = ss["stars"]
+    if "why" in ss:
+        why = ss["why"]
+    else:
+        sp = os.path.join(work, "aperture_split.json")
+        _, why, _ = aperture_good(stars, st, json.load(open(sp))["split_y"] if os.path.exists(sp) else None)
+    both = np.array([all(w == "ok" for w in row) for row in why])
     f0 = files[0]
     shape = (len(rows), 2048, 2048) if f0["full"] else (len(rows), f0["ny"], f0["nx"])
     quads_sl = (slice(None), slice(None)) if f0["full"] else (slice(f0["y0"], f0["y0"] + f0["ny"]), slice(f0["x0"], f0["x0"] + f0["nx"]))
@@ -245,22 +254,26 @@ def main(argv: List[str]) -> int:
     file_k = np.array([r["file"] for r in rows])
     rad = float(st["star_mask_radius"])
     sep2 = 2 * rad
-    targets = [i for i in range(len(rows)) if nod[i] >= 0][::a.step][:a.max_targets]
+    targets = [i for i in range(len(rows)) if both[i]][::a.step][:a.max_targets]
+    pos = [np.array([s[:2] for s in q]) if len(q) else np.zeros((0, 2)) for q in stars]
+
+    def far(i: int, j: int) -> bool:
+        """True when no star image of coadd j lies within 2 x star_mask_radius of coadd i's."""
+        d = np.hypot(pos[i][:, None, 0] - pos[j][None, :, 0], pos[i][:, None, 1] - pos[j][None, :, 1])
+        return bool(d.min() > sep2)
+
     tasks = []
     for i in targets:
         variants = []
-        mine = np.array([s[:2] for s in stars[i]])
+        order = np.argsort(np.abs(t_s - t_s[i]), kind="stable")
+        qual = [int(j) for j in order if both[j] and file_k[j] != file_k[i] and far(i, j)]
         for s in a.seps:
-            cands = [j for j in range(len(rows)) if nod[j] >= 0 and nod[j] != nod[i] and abs(file_k[j] - file_k[i]) == s]
-            cands = [j for j in cands if np.hypot(mine[:, None, 0] - np.array([p[0] for p in stars[j]])[None],
-                                                  mine[:, None, 1] - np.array([p[1] for p in stars[j]])[None]).min() > sep2]
+            cands = [j for j in qual if abs(file_k[j] - file_k[i]) == s]
             if cands:
-                j = min(cands, key=lambda j: abs(t_s[j] - t_s[i]))
-                variants.append((f"sep {s}", "separation", s, [j]))
+                variants.append((f"sep {s}", "separation", s, [cands[0]]))
         for n in a.nearest:
-            js = choose_background(i, t_s, file_k, nod, stars, dict(st, bg_n=n, bg_min_gap=1, bg_max_dt_min=1e9))
-            if js:
-                variants.append((f"nearest {n}", "nearest", n, js))
+            if qual:
+                variants.append((f"nearest {n}", "nearest", n, qual[:n]))
         if variants:
             tasks.append((i, variants, stars, t_s, file_k, rad, bool(st["destripe"])))
     if not tasks:
@@ -269,7 +282,7 @@ def main(argv: List[str]) -> int:
         print("no target coadd has a background at another nod position; nothing written.\n"
               f"  coadds: {len(rows)}; star images per coadd (count: coadds): {dict(sorted(nstar.items()))}; "
               f"n_stars setting: {st['n_stars']}\n"
-              f"  nod positions: {len(ss['table'])}; coadds with a position: {sum(1 for x in nod if x >= 0)}\n"
+              f"  coadds with every aperture good: {int(both.sum())}\n"
               "  One position means no nods: reduce with --set bg_mode=spatial. Too few star images per coadd: "
               "check n_stars (1 if one aperture or overlapped beams) and star_snr_min.", file=sys.stderr)
         return 2
