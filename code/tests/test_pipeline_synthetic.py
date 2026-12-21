@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+"""End-to-end test of make_badpix_mask.py and reduce-gnomic on a synthetic GNOMIC night.
+
+Usage
+-----
+    python3 tests/test_pipeline_synthetic.py [WORK_DIR]
+
+Checks (each prints ``ok`` or stops with an AssertionError):
+
+1. Layout: the synthetic writer's raw layout inverts ``layout.raw_to_detector``.
+2. Bad-pixel mask: each injected kind is found by its flag, with few false flags.
+3. Reduction: two nod positions at the injected star positions; computed angles equal the
+   headers' (astropy apparent sidereal time) within 0.05 deg; binned angles equal the injected
+   ones; median PSF centered at (radius - 0.5, radius - 0.5) within 0.05 px; companion recovered
+   by classical ADI at the injected position with S/N above 5.
+4. Faults: angles of the wrong sign lose the companion; a second run into the same folder is
+   refused; an unknown setting is refused; the data folder is unchanged.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+import numpy as np
+from astropy.io import fits
+from scipy import ndimage, optimize
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CODE = os.path.dirname(HERE)
+sys.path.insert(0, CODE)
+sys.path.insert(0, HERE)
+import synthetic  # noqa: E402
+from gnomic_reduce import layout  # noqa: E402
+from gnomic_reduce.cli import main as cli_main  # noqa: E402
+
+
+def tree_md5(root):
+    """MD5 of every file under a folder.
+
+    Parameters
+    ----------
+    root : str
+        Folder.
+
+    Returns
+    -------
+    hashes : dict
+        Relative path to MD5.
+    """
+    out = {}
+    for d, _, ns in os.walk(root):
+        for n in ns:
+            p = os.path.join(d, n)
+            out[os.path.relpath(p, root)] = hashlib.md5(open(p, "rb").read()).hexdigest()
+    return out
+
+
+def gauss_fit_center(img, x0, y0, half=12):
+    """Center of a star from a 2D Gaussian fit.
+
+    Parameters
+    ----------
+    img : ndarray
+        Image.
+    x0, y0 : float
+        First guess, pixels.
+    half : int, default 12
+        Half size of the fitted box.
+
+    Returns
+    -------
+    xc, yc : float
+        Fitted center, pixels (array index coordinates).
+    """
+    xi, yi = int(round(x0)), int(round(y0))
+    box = img[yi - half:yi + half + 1, xi - half:xi + half + 1]
+    yy, xx = np.mgrid[yi - half:yi + half + 1, xi - half:xi + half + 1]
+    ok = np.isfinite(box)
+
+    def model(p):
+        """Circular Gaussian plus constant at the box's pixels."""
+        a, xc, yc, s, b = p
+        return a * np.exp(-((xx - xc) ** 2 + (yy - yc) ** 2) / (2 * s * s)) + b
+
+    p, _ = optimize.leastsq(lambda p: (model(p) - box)[ok], [np.nanmax(box), x0, y0, 3.0, 0.0])
+    return float(p[1]), float(p[2])
+
+
+def derotate(img, ang, c):
+    """Rotate an image so that a source at detector angle th + ang returns to th.
+
+    Parameters
+    ----------
+    img : ndarray, shape (n, n)
+        Image, x to the right and y up.
+    ang : float
+        Angle to remove, degrees (counterclockwise positive).
+    c : float
+        Rotation center in both axes, pixels.
+
+    Returns
+    -------
+    out : ndarray, shape (n, n)
+        out at vector v from the center is img at v rotated by +ang (cubic spline, NaN as 0).
+    """
+    n = img.shape[0]
+    yy, xx = np.mgrid[0:n, 0:n].astype(float)
+    dx, dy = xx - c, yy - c
+    a = np.radians(ang)
+    sx = c + dx * np.cos(a) - dy * np.sin(a)
+    sy = c + dx * np.sin(a) + dy * np.cos(a)
+    return ndimage.map_coordinates(np.nan_to_num(img), [sy, sx], order=3, cval=0.0)
+
+
+def cadi_snr(cube, angles, c, x, y, fwhm):
+    """Classical ADI and the aperture S/N at one position.
+
+    Parameters
+    ----------
+    cube : ndarray, shape (m, n, n)
+        Centered frames.
+    angles : ndarray, shape (m,)
+        Angle of each frame, degrees.
+    c : float
+        Star position in both axes.
+    x, y : float
+        Test position.
+    fwhm : float
+        PSF FWHM, pixels (aperture radius fwhm / 2).
+
+    Returns
+    -------
+    snr : float
+        Aperture sum at (x, y) over the standard deviation of the sums in apertures spaced
+        one FWHM apart around the same separation (the test position's neighbors left out).
+    img : ndarray
+        The ADI image (median of the derotated, median-subtracted frames).
+    """
+    med = np.nanmedian(cube, axis=0)
+    resid = np.stack([derotate(f - med, a, c) for f, a in zip(cube, angles)])
+    img = np.median(resid, axis=0)
+    n = img.shape[0]
+    yy, xx = np.mgrid[0:n, 0:n]
+    r_ap = fwhm / 2.0
+
+    def ap(px, py):
+        """Sum of the ADI image within the aperture radius of (px, py)."""
+        return img[(xx - px) ** 2 + (yy - py) ** 2 <= r_ap ** 2].sum()
+
+    sep = np.hypot(x - c, y - c)
+    th0 = np.arctan2(y - c, x - c)
+    k = int(2 * np.pi * sep / fwhm)
+    sums = [ap(c + sep * np.cos(th0 + 2 * np.pi * j / k), c + sep * np.sin(th0 + 2 * np.pi * j / k)) for j in range(2, k - 1)]
+    return float(ap(x, y) / np.std(sums, ddof=1)), img
+
+
+def main():
+    """Run the test.
+
+    Returns
+    -------
+    None
+        Prints each check; an AssertionError stops it.
+    """
+    work = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="gnomic_reduce_test_")
+    data = os.path.join(work, "data")
+
+    rng = np.random.default_rng(3)
+    d = rng.integers(0, 16384, (2048, 2048))
+    assert np.array_equal(layout.raw_to_detector(synthetic.to_raw(d)), d)
+    a = layout.detector_to_array(d)
+    assert np.array_equal(layout.array_to_detector(a), d)
+    q = layout.quadrant_map()
+    assert q[0, 0] == 6 and q[1500, 0] == 5 and q[0, 1500] == 2 and q[1500, 1500] == 1
+    print("ok  layout: synthetic raw writer inverts raw_to_detector; A <-> D round trip; quadrants")
+
+    t_start = dt.datetime(2026, 12, 19, 6, 30, 0)
+    from astropy import units as u
+    from astropy.time import Time
+    lst_mid = Time(t_start + dt.timedelta(minutes=36), scale="utc").sidereal_time("apparent", longitude=synthetic.LNG * u.deg).hour
+    ra_h, dec_d = float(lst_mid), 25.0
+    truth = synthetic.make_night(data, ra_h=ra_h, dec_d=dec_d, t_start=t_start)
+    rot = truth["pa"][-1][1] - truth["pa"][0][0]
+    print(f"    synthetic night: 24 files, field rotation {rot:.1f} deg")
+    before = tree_md5(data)
+
+    calib = os.path.join(work, "calib")
+    cmd = [sys.executable, os.path.join(CODE, "make_badpix_mask.py"), "--tag", "SYN", "--data-root", data,
+           "--darks", "folder=DARKS,kind=DARK,files=1-4", "--long-darks", "folder=DARKS,kind=DARK,files=11-12",
+           "--sky", "folder=NIGHT,kind=SCIENCE,target=Synth", "--out", calib, "--workers", "2", "--max-frames", "0"]
+    p = subprocess.run(cmd, capture_output=True, text=True)
+    print(p.stdout[-800:], p.stderr[-2000:])
+    assert p.returncode == 0
+    bits = fits.getdata(os.path.join(calib, "gnomic_badpix_SYN.fits"))
+    assert fits.getheader(os.path.join(calib, "gnomic_badpix_SYN.fits"))["ARRANGE"] == "DETECTOR_XY"
+    assert np.array_equal(layout.array_to_detector(fits.getdata(os.path.join(calib, "gnomic_badpix_SYN_array.fits"))), bits)
+    k = truth["kinds"]
+    ordinary = ~(k["low_clip"] | k["high_dark"] | k["hot"] | k["noisy"] | k["unstable"])
+    found = {
+        "LOW_CLIP": ((bits & 1) != 0)[k["low_clip"]].mean(),
+        "HIGH_DARK": ((bits & 4) != 0)[k["high_dark"]].mean(),
+        "HOT": ((bits & 8) != 0)[k["hot"]].mean(),
+        "NOISY": ((bits & 16) != 0)[k["noisy"]].mean(),
+        "UNSTABLE": ((bits & 128) != 0)[k["unstable"]].mean(),
+    }
+    false_any = (bits != 0)[ordinary].mean()
+    x0, y0, nx, ny = truth["sub"]
+    resp_false = (((bits & 96) != 0)[y0:y0 + ny, x0:x0 + nx])[ordinary[y0:y0 + ny, x0:x0 + nx]].mean()
+    print("    mask: found share per kind", {kk: round(float(v), 4) for kk, v in found.items()},
+          f"false flags on ordinary pixels {100 * false_any:.3f}% (response flags in the subframe {100 * resp_false:.3f}%)")
+    assert found["LOW_CLIP"] > 0.99 and found["HIGH_DARK"] > 0.99 and found["HOT"] > 0.95
+    assert found["NOISY"] > 0.95 and found["UNSTABLE"] > 0.8
+    assert false_any < 0.005 and resp_false < 0.005
+    print("ok  bad-pixel mask: every injected kind found by its flag; under 0.5% false flags")
+
+    ds = {"settings": {
+        "data_root": data, "out_root": os.path.join(work, "reduction"), "folder": "NIGHT", "kind": "SCIENCE",
+        "target": "Synth", "ut": "20261219", "dark": os.path.join(calib, "gnomic_master_dark_SYN.fits"),
+        "badpix": os.path.join(calib, "gnomic_badpix_SYN.fits"), "ra_hours": ra_h, "dec_deg": dec_d,
+        "coadd": 10, "n_stars": 2, "radius": 128, "chunk": 16, "prebin": 2, "bg_n": 3, "workers": 2}}
+    ds_path = os.path.join(work, "Synth_UT20261219.json")
+    json.dump(ds, open(ds_path, "w"))
+    assert cli_main([ds_path]) == 0
+    out = os.path.join(work, "reduction", "Synth_UT20261219")
+    summ = json.load(open(os.path.join(out, "summary.json")))
+    nods = summ["nods"]
+    assert len(nods) == 2, nods
+    for t in nods:
+        want = truth["pos"][t["nod"]]
+        assert np.hypot(*(np.array(t["s1"]) - want[0])) < 1.0 and np.hypot(*(np.array(t["s2"]) - want[1])) < 1.0, t
+        assert t["offsets_agree"] == 1.0
+    print(f"ok  nods: 2 positions at the injected star positions; offsets agree; coadds used {summ['coadds_used']}/{summ['coadds']}")
+    chk = summ["angles"]["header_minus_computed"]
+    assert chk["max_abs"] < 0.05, chk
+    print(f"ok  angles: header (astropy apparent LST) minus computed (reduce_nomic) max |{chk['max_abs']:.4f}| deg")
+
+    r = 128
+    for side in ("s1", "s2"):
+        pre = os.path.join(out, f"Synth_UT20261219_{side}")
+        cube = fits.getdata(pre + "_cube1_align_cen_bin.fits").astype(float)
+        ang = fits.getdata(pre + "_angles1_bin.fits").astype(float)
+        psf = fits.getdata(pre + "_cube1_align_cen_median_PSF.fits").astype(float)
+        xc, yc = gauss_fit_center(psf, r - 0.5, r - 0.5)
+        assert abs(xc - (r - 0.5)) < 0.05 and abs(yc - (r - 0.5)) < 0.05, (side, xc, yc)
+        rows = list(__import__("csv").DictReader(open(os.path.join(out, "coadds.csv"))))
+        kept = summ["sides"][side]["kept_coadds"]
+        chunks = summ["sides"][side]["chunks"]
+        exp_bins = []
+        for c0, c1 in chunks:
+            kc = [i for i in kept if c0 <= i <= c1]
+            for b in range(0, len(kc), 2):
+                exp_bins.append(np.mean([synthetic.parangle(dt.datetime.fromisoformat(rows[i]["t_mid"]), ra_h, dec_d)
+                                         for i in kc[b:b + 2]]))
+        exp_bins = np.array(exp_bins)
+        assert cube.shape[0] == exp_bins.size, (cube.shape, exp_bins.size)
+        dmax = np.max(np.abs(ang - exp_bins))
+        assert dmax < 0.05, dmax
+        sep, pa_sky, _ = truth["companion"]
+        th = np.radians(pa_sky)
+        cx, cy = r - 0.5 - sep * np.sin(th), r - 0.5 + sep * np.cos(th)
+        snr, img = cadi_snr(cube, ang, r - 0.5, cx, cy, truth["fwhm"])
+        snr_bad, _ = cadi_snr(cube, -ang, r - 0.5, cx, cy, truth["fwhm"])
+        print(f"    {side}: PSF center ({xc:.3f}, {yc:.3f}); binned angles within {dmax:.4f} deg; cADI S/N {snr:.1f} "
+              f"(angles of the wrong sign: {snr_bad:.1f})")
+        assert snr > 5 and abs(snr_bad) < snr / 10, (snr, snr_bad)
+    print("ok  products: PSFs centered within 0.05 px; binned angles exact; companion recovered (S/N > 5), lost with wrong-sign angles")
+    assert os.path.exists(os.path.join(out, "Synth_UT20261219_check.png"))
+    assert os.path.exists(os.path.join(out, "Synth_UT20261219_s1_frametags1_bin.csv"))
+    assert tree_md5(data) == before
+    print("ok  data folder unchanged (MD5 of every file)")
+    assert cli_main([ds_path]) == 2
+    assert cli_main([ds_path, "--set", "bg_nn=3"]) == 2
+    print("ok  faults: a second run into the same folder and an unknown setting are refused")
+    print("all checks passed; work folder", work)
+
+
+if __name__ == "__main__":
+    main()

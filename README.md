@@ -16,6 +16,10 @@ Data assessment and reduction code for GNOMIC, the upgraded LBTI/NOMIC 10 µm ca
 |---|---|
 | `code/assess_gnomic_data.py` | Read-only inventory of the data folder and the observing logs. It writes tables of files, sequences and header cards, a Markdown summary, quick-look images and the logs' text into a new folder. |
 | `code/test_assess_gnomic_data.py` | Tests the assessment on a synthetic data folder (full and subframe files, plain and gzip, truncated files, staging folders). |
+| `code/gnomic_reduce/` | The reduction package (`reduce-gnomic`); see Reduction below. |
+| `code/make_badpix_mask.py` | Master dark, noise map and bit-flag bad-pixel mask from a night's darks. |
+| `code/test_background_separation.py` | Tests how far away in time the background files should be. |
+| `code/check_angles.py` | Checks computed parallactic angles against LBT_PARA/LBT_PAE, from headers. |
 
 ### Assess the Data
 
@@ -34,6 +38,92 @@ python3 code/assess_gnomic_data.py --workers 8 --no-quicklook
 ```
 python3 code/test_assess_gnomic_data.py [WORK_DIR]
 ```
+
+## Reduction (`gnomic_reduce`, the `reduce-gnomic` command)
+
+A reduction without chopping, modeled on [`reduce_nomic`](https://github.com/astrowagner/reduce_nomic). After the cut it calls reduce_nomic's own align, center, pre-clean, pre-binning, clean and product writing, so the products carry reduce_nomic's names and KLIP-TPE reads them unchanged. Before the cut, it replaces chopping with:
+
+- dark subtraction;
+- coadds of consecutive frames;
+- star and nod finding;
+- background from the other nod position;
+- destriping of the readout rows;
+- `FixPix`.
+
+Stages and outputs are documented in `code/gnomic_reduce/pipeline.py`.
+
+### Install (Mac Pro)
+
+```
+git clone https://github.com/astrowagner/GNOMIC ~/code/GNOMIC
+python3 -m pip install -e ~/code/GNOMIC        # also installs reduce_nomic at commit 1063937 from GitHub
+```
+
+Every command uses at most 24 worker processes (`--workers`, default 24; the background stage needs roughly 0.4 GB per worker).
+
+### 1. Bad-Pixel Mask and Master Dark
+
+```
+cd ~/code/GNOMIC/code
+python3 make_badpix_mask.py --tag UT20261219 \
+    --darks folder=UT20261218,kind=DARK,ut=20261219,files=1-66 \
+    --long-darks folder=DARKS_UT20261218/raw,kind=,ut=20261218 \
+    --sky folder=UT20261218,kind=SCIENCE,target=Procyon,files=1484-1523 \
+    --compare /Volumes/RAID64TB/GNOMIC/data/old/COLD_TEST_20261216/reduction/calib/master_badpix.fits \
+    --workers 24
+```
+
+- **Output:** `/Volumes/RAID64TB/GNOMIC/reduction/calib_UT20261219/`.
+- **Files:** the master dark, the noise map, the mask in detector X/Y and a copy in the cold-test array layout for readfits, plus counts, the comparison with the cold-test mask and a figure.
+- **Flags and thresholds:** `code/gnomic_reduce/badpix.py`.
+- **`--max-frames`:** frames read per dark file (default 100).
+
+### 2. Reduce a Dataset
+
+Datasets are JSON files in `code/gnomic_reduce/config/datasets/`: `Procyon_UT20261219`, `EpsEri_UT20261219` and `Castor_UT20261220`.
+
+```
+reduce-gnomic Procyon_UT20261219 --files 1484 1523 --workers 24 --stop-after stars   # a 40-file test, up to nods
+reduce-gnomic Procyon_UT20261219 --files 1484 1523 --workers 24 --resume             # the rest
+reduce-gnomic EpsEri_UT20261219 --workers 24                                          # a full dataset
+```
+
+- **Output:** `/Volumes/RAID64TB/GNOMIC/reduction/<dataset>[_f<first>-<last>]/`.
+- **`--set NAME=VALUE`:** overrides any setting (`code/gnomic_reduce/config.py`), e.g. `--set bg_n=3 --set bg_min_gap=2`.
+- **`--resume`:** continues a run from its last finished stage. A new `--set` affects only the stages still to run.
+- **`--dry-run`:** lists the files and settings.
+
+### 3. Background Separation Test
+
+```
+python3 test_background_separation.py /Volumes/RAID64TB/GNOMIC/reduction/Procyon_UT20261219_f1484-1523 --workers 24
+```
+
+This needs a reduction that has finished its `stars` stage. It scores backgrounds made from the other nod's coadds 1, 2, 3, 5, 10 and 20 files away, and nearest-N medians (N = 1, 3, 5, 10). It writes a table and a figure to `<reduction>/bg_separation/`.
+
+### 4. Angle Check From Headers
+
+```
+python3 check_angles.py Castor_UT20261220
+```
+
+This compares LBT_PARA and LBT_PAE with angles computed from DATE-OBS and DATE-END (using the files' LBT_RA and LBT_DEC). It reads only headers.
+
+### Tests
+
+```
+python3 code/tests/test_pipeline_synthetic.py [WORK_DIR]
+```
+
+The test builds a synthetic night and runs the mask and the reduction on it, checking:
+
+- the mask flags;
+- nods and angles;
+- PSF centering;
+- recovery of a companion by classical ADI;
+- refusal to overwrite or to accept an unknown setting.
+
+The synthetic night has two apertures, nods, about 37% bad pixels, a drifting background with readout stripes, and a rotating companion.
 
 ## Related
 

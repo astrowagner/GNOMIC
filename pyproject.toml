@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gnomic_reduce"
+version = "0.1.0"
+description = "GNOMIC (LBTI) imaging reduction without chopping, modeled on reduce_nomic"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    "numpy>=1.22", "scipy>=1.8", "astropy>=5.0", "matplotlib>=3.5",
+    "reduce_nomic @ git+https://github.com/astrowagner/reduce_nomic@1063937f1fcc13c49f1dca2dbe31a78dfdcbf36d",
+]
+
+[project.scripts]
+reduce-gnomic = "gnomic_reduce.cli:main_entry"
+
+[tool.setuptools]
+package-dir = {"" = "code"}
+packages = ["gnomic_reduce"]
+
+[tool.setuptools.package-data]
+gnomic_reduce = ["config/datasets/*.json"]

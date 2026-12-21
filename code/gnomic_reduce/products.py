@@ -1,0 +1,180 @@
+"""Align, center, pre-clean, bin, clean and write each aperture's products with reduce_nomic.
+
+The cut cubes (``background``) are split into chunks of ``chunk`` coadds in time order, as
+reduce_nomic splits a night into chunks of ``frame_limit`` frames. Each chunk is aligned on a
+Gaussian reference with the measured FWHM (``geometry.align_cube``), centered on its median
+(``geometry.center_cube``), pre-cleaned, peak-scaled and pre-binned
+(``pipeline.preclean_and_bin``). The chunks' results go to reduce_nomic's
+``pipeline.write_cube_products``, which replaces interior NaNs, runs the clean and writes every
+product under reduce_nomic's names with ``<dataset>_<side>`` as the prefix and cube number 1.
+"""
+from __future__ import annotations
+
+import multiprocessing as mp
+import warnings
+from concurrent.futures import ProcessPoolExecutor
+from typing import Dict, List, Optional, Sequence
+
+import numpy as np
+
+from reduce_nomic import geometry, idl
+from reduce_nomic.pipeline import preclean_and_bin, write_cube_products
+
+
+def measure_fwhm(img: np.ndarray, r_max: int = 60) -> Optional[float]:
+    """FWHM of a star image from its azimuthal profile.
+
+    Parameters
+    ----------
+    img : ndarray, shape (ny, nx)
+        Image with the star near its brightest pixel, background near 0.
+    r_max : int, default 60
+        Largest radius of the profile, pixels.
+
+    Returns
+    -------
+    fwhm : float or None
+        Twice the radius where the 1-px-bin azimuthal median falls to half the peak bin's,
+        interpolated linearly; None when it never does within ``r_max``.
+    """
+    a = np.where(np.isfinite(img), img, np.nan)
+    k = int(np.nanargmax(a))
+    y, x = divmod(k, a.shape[1])
+    yy, xx = np.indices(a.shape)
+    rr = np.hypot(xx - x, yy - y)
+    prof = []
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        for r in range(r_max):
+            sel = (rr >= r) & (rr < r + 1)
+            prof.append(np.nanmedian(a[sel]))
+    prof = np.array(prof)
+    half = prof[0] / 2.0
+    below = np.nonzero(prof < half)[0]
+    if not below.size or below[0] == 0:
+        return None
+    j = below[0]
+    f = (prof[j - 1] - half) / (prof[j - 1] - prof[j])
+    return float(2.0 * (j - 1 + f + 0.5))
+
+
+def reference(radius: int, fwhm: float) -> np.ndarray:
+    """Gaussian align reference with its maximum at (radius, radius).
+
+    Parameters
+    ----------
+    radius : int
+        Half size of the cut.
+    fwhm : float
+        FWHM, pixels.
+
+    Returns
+    -------
+    ref : ndarray, shape (2 radius, 2 radius)
+        ``idl.psf_gaussian`` centered on pixel (radius, radius), as reduce_nomic's
+        ``gaussian_reference`` puts its maximum.
+    """
+    return idl.psf_gaussian(2 * radius, fwhm, centroid=(radius, radius))
+
+
+def _chunk(args) -> Dict:
+    """Align, center, pre-clean and pre-bin one chunk of one aperture (worker).
+
+    Parameters
+    ----------
+    args : tuple
+        ``(c, cut_path, n_all, rows_idx, ang, exp, coa, ref, st)``: chunk index, cut memmap and
+        its length, the chunk's coadd indices, their angles (degrees), exposures (seconds) and
+        frame counts, the align reference and the settings.
+
+    Returns
+    -------
+    res : dict
+        The chunk result that ``write_cube_products`` takes (as reduce_nomic's
+        ``_chunk_task``), plus ``shifts``.
+    """
+    c, cut_path, n_all, rows_idx, ang, exp, coa, ref, st = args
+    r = int(st["radius"])
+    mm = np.memmap(cut_path, np.float32, "r", shape=(n_all, 2 * r, 2 * r))
+    cube = np.array(mm[np.asarray(rows_idx)], dtype=np.float32)
+    del mm
+    aligned, shifts = geometry.align_cube(cube, st, ref=ref)
+    rng = np.random.default_rng([int(st["seed"]), c, 1])
+    diag: Dict = {}
+    base = {"chunk": c, "cn": 1, "shifts": shifts.tolist()}
+    try:
+        centered, center = geometry.center_cube(aligned, st, rng, diag=diag)
+    except geometry.CenterFailed as err:
+        return dict(base, n_in=int(aligned.shape[0]), bad=list(range(aligned.shape[0])), center=None,
+                    center_idl=None, center_gauss=None, center_used=None, dropped=str(err), corrs=[],
+                    noises=[], peaks=[], binned=None, angles=[], exptimes=[], coadds=[])
+    out = preclean_and_bin(centered, np.asarray(ang), np.asarray(exp), np.asarray(coa), st, 1)
+    res = dict(base, n_in=out["n_in"], bad=out["bad"], center=list(center), center_idl=diag.get("center_idl"),
+               center_gauss=diag.get("center_gauss"), center_used=diag.get("center_used"), dropped=None,
+               corrs=out["corrs"], noises=out["noises"], peaks=out["peaks"])
+    res.update(binned=out["binned"], angles=out["angles"], exptimes=out["exptimes"], coadds=out["coadds"])
+    return res
+
+
+def run_side(side: str, cut_path: str, n_all: int, use: Sequence[int], rows: Sequence[Dict], st: Dict,
+             out_dir: str, prefix: str, log=print) -> Dict:
+    """Make one aperture's products.
+
+    Parameters
+    ----------
+    side : str
+        Aperture name (s1, s2, ...).
+    cut_path : str
+        Its cut memmap, float32 (n_all, 2 radius, 2 radius).
+    n_all : int
+        Rows in the memmap (all coadds).
+    use : sequence of int
+        Coadds to reduce, in time order (processed, with a finite angle).
+    rows : sequence of dict
+        Coadd rows with ``angle``, ``exptime_s`` and ``n``.
+    st : dict
+        Settings (reduce_nomic's and ``chunk``, ``fwhm_px``, ``workers``).
+    out_dir : str
+        Output folder.
+    prefix : str
+        Product prefix, ``<dataset>_<side>``.
+    log : callable, default print
+        Progress output.
+
+    Returns
+    -------
+    summary : dict
+        ``write_cube_products``' summary, plus ``fwhm_px`` (used), ``fwhm_measured``, ``chunks``
+        (first and last coadd of each) and ``kept_coadds`` (the coadds the pre-clean kept, in the
+        order they were binned, ``prebin`` at a time within each chunk).
+    """
+    r = int(st["radius"])
+    mm = np.memmap(cut_path, np.float32, "r", shape=(n_all, 2 * r, 2 * r))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        med = np.nanmedian(np.asarray(mm[np.asarray(use[:min(len(use), 50)])]), axis=0)
+    del mm
+    fwhm_m = measure_fwhm(med)
+    fwhm = float(st["fwhm_px"] or fwhm_m or 14.0)
+    log(f"  {side}: FWHM measured {fwhm_m if fwhm_m is None else round(fwhm_m, 2)} px, used {fwhm:.2f} px")
+    ref = reference(r, fwhm)
+    k = int(st["chunk"])
+    chunks = [list(use[i:i + k]) for i in range(0, len(use), k)]
+    if len(chunks) > 1 and len(chunks[-1]) < k // 4:      # fold a short last chunk into the one before
+        chunks[-2] += chunks.pop()
+    tasks = [(c, cut_path, n_all, ch, [rows[i]["angle"] for i in ch], [rows[i]["exptime_s"] for i in ch],
+              [rows[i]["n"] for i in ch], ref, st) for c, ch in enumerate(chunks)]
+    ctx = mp.get_context("spawn")
+    res: List[Dict] = []
+    with ProcessPoolExecutor(max_workers=max(1, min(st["workers"], len(tasks))), mp_context=ctx) as ex:
+        for j, rr in enumerate(ex.map(_chunk, tasks), 1):
+            res.append(rr)
+            log(f"  {side}: chunk {j}/{len(tasks)}: {rr['n_in']} coadds, {len(rr['bad'])} pre-clean rejects"
+                + (f", dropped: {rr['dropped']}" if rr["dropped"] else ""))
+    summ = write_cube_products(res, 1, st, out_dir, prefix, side)
+    by_c = {rr["chunk"]: set(rr["bad"]) for rr in res}
+    summ["kept_coadds"] = [int(ch[j]) for c, ch in enumerate(chunks) for j in range(len(ch)) if j not in by_c[c]]
+    summ["fwhm_px"] = fwhm
+    summ["fwhm_measured"] = fwhm_m
+    summ["chunks"] = [[int(ch[0]), int(ch[-1])] for ch in chunks]
+    return summ

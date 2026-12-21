@@ -1,0 +1,18 @@
+{
+ "settings": {
+  "folder": "UT20261220/Castor_UT20261220/raw",
+  "kind": "SCIENCE",
+  "target": "",
+  "ut": "20261220",
+  "files": [
+   1871,
+   2084
+  ],
+  "dark": "/Volumes/RAID64TB/GNOMIC/reduction/calib_UT20261219/gnomic_master_dark_UT20261219.fits",
+  "badpix": "/Volumes/RAID64TB/GNOMIC/reduction/calib_UT20261219/gnomic_badpix_UT20261219.fits",
+  "ra_hours": 7.576628611,
+  "dec_deg": 31.888275,
+  "pa_source": "auto"
+ },
+ "notes": "Castor, night of UT 2026-12-20 (Saturday): files 1871-2084, subframes, 13.86 ms exposure, 14 ms period, telescope offsets at 8 positions; headers carry LBT_PARA/LBT_PAE, LBT_RA/LBT_DEC. The dark is the 12 ms one of the night before (no 14 ms dark in the assessment); nod subtraction removes the dark anyway. File 2007 is a full frame and is left out by the inventory (one layout per dataset); files 2047-2084 have 50 frames and are kept. Castor B lies about 6 arcsec from A, so the second star image found may be B rather than the second aperture: check nods.csv before the background stage. Coordinates: Castor A, ICRS J2000 07 34 35.863 +31 53 17.79 (Wikipedia infobox, 2026-12-20)."
+}

@@ -1,0 +1,134 @@
+"""Reduction settings: defaults, a per-dataset JSON file, and command-line overrides.
+
+The stages after the cut are reduce_nomic's, so their settings start from reduce_nomic's own
+defaults (``reduce_nomic.config.DEFAULTS`` and ``PORT_DEFAULTS``, IDL names and values) and are
+then overridden by ``GNOMIC_DEFAULTS`` below, the dataset's JSON file
+(``config/datasets/<dataset>.json`` beside the package), and ``--set NAME=VALUE``, in that order.
+"""
+from __future__ import annotations
+
+import json
+import os
+from typing import Any, Dict, Optional
+
+from reduce_nomic.config import DEFAULTS as RN_DEFAULTS
+from reduce_nomic.config import PORT_DEFAULTS as RN_PORT_DEFAULTS
+
+#: Most worker processes any stage starts (Kevin's Mac Pro, 2026-12-20).
+MAX_WORKERS = 24
+
+#: GNOMIC settings and the reduce_nomic settings whose GNOMIC values differ.
+GNOMIC_DEFAULTS: Dict[str, Any] = {
+    # where things are
+    "data_root": "/Volumes/RAID64TB/GNOMIC/data",   # raw data
+    "out_root": "/Volumes/RAID64TB/GNOMIC/reduction",   # <out_root>/<dataset>/ holds a run's products
+    "dataset": "",              # name of the run, e.g. Procyon_UT20261219
+    # which files: folder relative to data_root, and name fields (assess_gnomic_data's NAME_RE)
+    "folder": "",
+    "kind": "",                 # e.g. SCIENCE; "" matches files without a kind
+    "target": None,             # e.g. Procyon; None matches any target, "" only files without one
+    "ut": None,                 # UT date of the name, e.g. "20261219"; None matches any
+    "files": None,              # [first, last] file numbers, inclusive; None = all
+    "exclude": [],              # file numbers to leave out
+    # calibration
+    "dark": "",                 # master dark FITS (detector X/Y, from make_badpix_mask.py); "" = none
+    "badpix": "",               # bad-pixel mask FITS (detector X/Y, nonzero = bad); "" = none
+    "badpix_bits": 0xFFFF,      # mask bits that count as bad
+    "sat_adu": 11000.0,         # raw value counted as saturated (cold-test plateaus 11.6k-13.9k ADU)
+    # coadds
+    "coadd": 100,               # consecutive frames per coadd (100 x 12 ms = 1.2 s)
+    "coadd_min_frac": 0.5,      # a file's last, shorter coadd is kept if it has this share of ``coadd``
+    # stars and nods
+    "n_stars": 2,               # star images per coadd (2 = both LBT apertures, side by side)
+    "star_hp_sigma": 20.0,      # Gaussian sigma of the high-pass for star finding, pixels
+    "star_smooth_sigma": 2.0,   # Gaussian sigma of the smoothing for star finding, pixels
+    "star_min_sep": 30.0,       # least separation of two star images, pixels
+    "star_snr_min": 10.0,       # least peak S/N of a star image
+    "nod_tol": 15.0,            # star positions within this many pixels belong to one nod position
+    "nod_min_coadds": 3,        # a nod position needs this many coadds; others are strays (dropped)
+    # background
+    "bg_mode": "nod",           # "nod": other nod position(s); "spatial": smooth background only
+    "bg_n": 5,                  # coadds of the other nod(s) in the background median
+    "bg_min_gap": 1,            # least distance in files between a coadd and its background files
+    "bg_max_dt_min": 30.0,      # most time between a coadd and a background coadd, minutes
+    "bg_spatial_sigma": 30.0,   # "spatial" mode: Gaussian sigma of the smooth background, pixels
+    "star_mask_radius": 40.0,   # star images within this radius are masked in background frames, pixels
+    "destripe": True,           # subtract each readout row's median (a detector X column per quadrant)
+    "fixpix": True,             # fill bad pixels with reduce_nomic's FixPix
+    # angles
+    "pa_source": "auto",        # "auto": LBT_PARA/LBT_PAE where valid, else computed; "header"; "compute"
+    "ra_hours": None,           # target RA in hours (ICRS), for computed angles
+    "dec_deg": None,            # target Dec in degrees
+    # cut and the reduce_nomic stages
+    "sides": None,              # aperture names, default s1, s2 (s1 = smaller detector X)
+    "radius": 200,              # half size of the cut, pixels
+    "fwhm_px": None,            # PSF FWHM for the align reference, pixels; None = measured
+    "chunk": 200,               # coadds per chunk (each chunk is aligned and centered on its own median)
+    "prebin": 10,               # coadds per binned frame (10 x 1.2 s = 12 s)
+    "pre_corr_thresh_1": 0.90,  # pre-clean thresholds (reduce_nomic's are 0.99, 1.05 and 0.95)
+    "pre_noise_thresh_1": 1.5,
+    "pre_peak_thresh_1": 0.7,
+    "corr_thresh_1": 0.90,      # clean thresholds (frame tags; KLIP-TPE selects again)
+    "noise_thresh_1": 1.5,
+    "peak_thresh_1": 0.7,
+    "pxscale": 0.0,             # arcsec per pixel; 0 = not known yet (written to headers)
+    "workers": 24,              # worker processes (at most MAX_WORKERS)
+    "seed": 0,
+}
+
+
+def load_settings(dataset_json: Optional[str] = None, overrides: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Build a run's settings.
+
+    Parameters
+    ----------
+    dataset_json : str, optional
+        Path of the dataset's JSON file, ``{"settings": {...}, "notes": "..."}``.
+    overrides : dict, optional
+        Final overrides by name (``--set``).
+
+    Returns
+    -------
+    st : dict
+        reduce_nomic's defaults, then ``GNOMIC_DEFAULTS``, the dataset's settings and the
+        overrides. ``workers`` is capped at ``MAX_WORKERS``. Unknown names in the JSON file or
+        the overrides raise KeyError, so a typo does not pass silently.
+    """
+    st: Dict[str, Any] = dict(RN_DEFAULTS)
+    st.update(RN_PORT_DEFAULTS)
+    st.update(GNOMIC_DEFAULTS)
+    known = set(st)
+    layers = []
+    if dataset_json:
+        with open(dataset_json) as fh:
+            layers.append(("dataset file", json.load(fh).get("settings", {})))
+    if overrides:
+        layers.append(("--set", overrides))
+    for where, d in layers:
+        bad = sorted(k for k in d if k not in known)
+        if bad:
+            raise KeyError(f"unknown setting(s) in {where}: {', '.join(bad)}")
+        st.update(d)
+    st["workers"] = max(1, min(int(st["workers"]), MAX_WORKERS))
+    st["sides"] = list(st["sides"] or [f"s{i + 1}" for i in range(int(st["n_stars"]))])
+    return st
+
+
+def dataset_json_path(name: str) -> Optional[str]:
+    """Find a dataset's JSON file in the repository's ``config/datasets``.
+
+    Parameters
+    ----------
+    name : str
+        Dataset name, or a path to a JSON file.
+
+    Returns
+    -------
+    path : str or None
+        The file, or None when there is none.
+    """
+    if name.endswith(".json") and os.path.exists(name):
+        return name
+    here = os.path.dirname(os.path.abspath(__file__))
+    p = os.path.join(here, "config", "datasets", f"{name}.json")
+    return p if os.path.exists(p) else None

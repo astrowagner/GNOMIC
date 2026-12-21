@@ -1,0 +1,350 @@
+#!/usr/bin/env python3
+"""Make a GNOMIC master dark, noise map and bit-flag bad-pixel mask from one night's darks.
+
+Reads only. Every product goes into a new output folder, and the run stops if any product
+exists already.
+
+Usage
+-----
+    python3 make_badpix_mask.py --tag UT20261219 \\
+        --darks folder=UT20261218,kind=DARK,ut=20261219,files=1-66 \\
+        --long-darks folder=DARKS_UT20261218/raw,kind=,ut=20261218 \\
+        --sky folder=UT20261218,kind=SCIENCE,target=Procyon,files=1484-1523 \\
+        --compare /Volumes/RAID64TB/GNOMIC/data/old/COLD_TEST_20261216/reduction/calib/master_badpix.fits \\
+        --workers 24
+
+A file set is ``key=value`` pairs: ``folder`` (relative to ``--data-root``), ``kind`` (empty for
+names without one), ``target``, ``ut`` and ``files`` (first-last file numbers). ``--darks`` are
+the darks at the science frames' EXPTIME and FRAMETIM; ``--long-darks`` (optional) a longer
+exposure, for HOT; ``--sky`` (optional) science files at more than one nod position, for
+LOW_RESP and HIGH_RESP: the sky is the per-pixel ``--sky-percentile`` (default 20) over the
+files' mean frames, which leaves out a star that covers a pixel in fewer than 80% of them. The flags and thresholds are in ``gnomic_reduce.badpix``.
+
+Outputs (in ``--out``, default ``<out root>/calib_<tag>``)
+------------------------------------------------------------
+gnomic_master_dark_<tag>.fits, gnomic_noise_<tag>.fits
+    Median over the dark files of each file's per-pixel mean and temporal standard deviation,
+    ADU, detector X/Y (float32, 2048 x 2048).
+gnomic_badpix_<tag>.fits
+    The bit mask, uint16, detector X/Y, 0 = good; header cards name every bit and threshold.
+gnomic_badpix_<tag>_array.fits
+    The same mask in the cold-test array layout, which readfits' Load mask reads.
+badpix_counts_<tag>.csv, badpix_compare_<tag>.csv
+    Share of pixels per flag and quadrant; flag-by-flag comparison with ``--compare``.
+badpix_<tag>.png
+    Master dark, noise, the mask and the per-flag shares.
+badpix_<tag>.json, inputs_<tag>.csv, MD5SUMS_<tag>.txt
+    Thresholds and files used, the input files' header values, and every product's MD5.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import sys
+import time
+from typing import Dict, List, Optional
+
+import numpy as np
+from astropy.io import fits
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from gnomic_reduce import __version__, badpix, calib, inventory  # noqa: E402
+from gnomic_reduce.config import MAX_WORKERS  # noqa: E402
+from gnomic_reduce.layout import detector_to_array, array_to_detector  # noqa: E402
+
+
+def parse_set(text: str, data_root: str, workers: int) -> Dict:
+    """Turn a file-set argument into inventory settings.
+
+    Parameters
+    ----------
+    text : str
+        ``key=value`` pairs separated by commas, e.g. ``folder=UT20261218,kind=DARK,files=1-66``.
+    data_root : str
+        Raw-data root.
+    workers : int
+        Worker processes for reading headers.
+
+    Returns
+    -------
+    st : dict
+        Settings for ``inventory.build``. ``target`` and ``ut`` are None (any) unless given.
+    """
+    st = {"data_root": data_root, "folder": "", "kind": "", "target": None, "ut": None,
+          "files": None, "exclude": [], "workers": workers}
+    for part in text.split(","):
+        k, _, v = part.partition("=")
+        k = k.strip()
+        if k == "files":
+            a, _, b = v.partition("-")
+            st["files"] = [int(a), int(b or a)]
+        elif k in ("folder", "kind", "target", "ut"):
+            st[k] = v.strip()
+        else:
+            raise SystemExit(f"unknown key {k!r} in {text!r}")
+    return st
+
+
+def log(msg: str) -> None:
+    """Print a time-stamped line.
+
+    Parameters
+    ----------
+    msg : str
+        Message.
+
+    Returns
+    -------
+    None
+        Printed, flushed.
+    """
+    print(time.strftime("%H:%M:%S"), msg, flush=True)
+
+
+def stack_set(name: str, spec: Optional[str], a, work: str) -> Optional[Dict]:
+    """Read one file set and take its per-file statistics.
+
+    Parameters
+    ----------
+    name : str
+        Set name, for memmap names and logs.
+    spec : str or None
+        File-set argument; None skips the set.
+    a : argparse.Namespace
+        Command-line arguments (``data_root``, ``workers``, ``max_frames``).
+    work : str
+        Work folder.
+
+    Returns
+    -------
+    res : dict or None
+        ``files`` (FileInfo list), ``stats`` (``calib.file_stats`` result) and ``exptime_s``.
+    """
+    if not spec:
+        return None
+    st = parse_set(spec, a.data_root, a.workers)
+    files = inventory.build(st, log=log)
+    log(f"{name}: {len(files)} files, EXPTIME {files[0].exptime_s} s, FRAMETIM {files[0].frametime_s} s, "
+        f"{files[0].nframes} frames each; reading up to {a.max_frames or 'all'} frames per file")
+    stats = calib.file_stats([f.path for f in files], work, name, a.workers, a.max_frames, log=log)
+    bad = [f.name for f, s in zip(files, stats["status"]) if s != "ok"]
+    if bad:
+        log(f"{name}: {len(bad)} files failed: {bad[:5]}")
+    return {"files": files, "stats": stats, "exptime_s": files[0].exptime_s, "spec": spec,
+            "ok_rows": [i for i, s in enumerate(stats["status"]) if s == "ok"]}
+
+
+def md5(path: str) -> str:
+    """MD5 of a file.
+
+    Parameters
+    ----------
+    path : str
+        File.
+
+    Returns
+    -------
+    hex : str
+        Hex digest.
+    """
+    h = hashlib.md5()
+    with open(path, "rb") as fh:
+        for b in iter(lambda: fh.read(1 << 22), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def figure(path: str, dark, noise, bits, rows, tag: str) -> None:
+    """Draw the check figure.
+
+    Parameters
+    ----------
+    path : str
+        PNG path; must not exist.
+    dark, noise : ndarray, shape (2048, 2048)
+        Master dark and noise, ADU.
+    bits : ndarray of uint16, shape (2048, 2048)
+        Bit mask.
+    rows : list of dict
+        ``badpix.counts`` rows.
+    tag : str
+        Night tag for the titles.
+
+    Returns
+    -------
+    None
+        A 2 x 2 figure at page width: master dark (Inferno), noise (Inferno), each bad pixel's
+        lowest set flag (Viridis, one color per flag, keyed), and a bar chart of the share of
+        pixels per flag and quadrant (Viridis, one shade per quadrant, keyed), all in detector
+        X/Y with Y up.
+    """
+    from gnomic_reduce.figures import robust_limits, style
+    plt = style()
+    import matplotlib.colors as mcolors
+    if os.path.exists(path):
+        raise FileExistsError(path)
+    fig, axs = plt.subplots(2, 2, figsize=(7.2, 6.6), constrained_layout=True)
+    for ax, img, title, lab in ((axs[0, 0], dark, f"Master Dark, {tag}", "Counts (ADU)"),
+                                (axs[0, 1], noise, f"Temporal Noise, {tag}", "Noise (ADU)")):
+        vmin, vmax = robust_limits(img, 1, 99)
+        im = ax.imshow(img, cmap="inferno", vmin=vmin, vmax=vmax)
+        fig.colorbar(im, ax=ax, shrink=0.8, label=lab)
+        ax.set_title(title)
+    names = list(badpix.BITS)
+    first = np.zeros(bits.shape, np.int16)
+    for k, n in reversed(list(enumerate(names, 1))):
+        first[(bits & badpix.BITS[n]) != 0] = k
+    cmap = mcolors.ListedColormap(["#ffffff"] + [plt.get_cmap("viridis")(i / (len(names) - 1)) for i in range(len(names))])
+    im = axs[1, 0].imshow(first, cmap=cmap, vmin=-0.5, vmax=len(names) + 0.5)
+    cb = fig.colorbar(im, ax=axs[1, 0], shrink=0.8, ticks=range(len(names) + 1))
+    cb.ax.set_yticklabels(["Good"] + [n.replace("_", " ").title() for n in names])
+    axs[1, 0].set_title("Bad Pixels (Lowest Flag)")
+    for ax in (axs[0, 0], axs[0, 1], axs[1, 0]):
+        ax.set_xlabel("Detector X (px)")
+        ax.set_ylabel("Detector Y (px)")
+    ax = axs[1, 1]
+    flags = [r for r in rows if r["flag"] != "ANY"]
+    x = np.arange(len(flags))
+    for j, qq in enumerate((1, 2, 5, 6)):
+        ax.bar(x + (j - 1.5) * 0.2, [r[f"pct_Q{qq}"] for r in flags], 0.2,
+               color=plt.get_cmap("viridis")(j / 3), label=f"Q{qq}", hatch=["", "//", "..", "xx"][j],
+               edgecolor="black", linewidth=0.3)
+    ax.set_xticks(x)
+    ax.set_xticklabels([r["flag"].replace("_", " ").title() for r in flags], rotation=45, ha="right")
+    ax.set_ylabel("Pixels Flagged (%)")
+    anyr = [r for r in rows if r["flag"] == "ANY"][0]
+    ax.set_title(f"Flags by Quadrant (Any Flag {anyr['pct_all']:.1f}%)")
+    ax.legend(ncol=2)
+    fig.savefig(path)
+    plt.close(fig)
+
+
+def main(argv: List[str]) -> int:
+    """Run the command.
+
+    Parameters
+    ----------
+    argv : list of str
+        Arguments without the program name.
+
+    Returns
+    -------
+    status : int
+        0 on success, 2 when a product exists already.
+    """
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--tag", required=True)
+    ap.add_argument("--darks", required=True)
+    ap.add_argument("--long-darks")
+    ap.add_argument("--sky")
+    ap.add_argument("--compare")
+    ap.add_argument("--data-root", default="/Volumes/RAID64TB/GNOMIC/data")
+    ap.add_argument("--out")
+    ap.add_argument("--workers", type=int, default=MAX_WORKERS)
+    ap.add_argument("--max-frames", type=int, default=100, help="frames read per file (0 = all)")
+    ap.add_argument("--nsig", type=float, default=5.0)
+    ap.add_argument("--high-dark-adu", type=float, default=8000.0)
+    ap.add_argument("--hot-rate", type=float, default=3e4)
+    ap.add_argument("--sky-percentile", type=float, default=20.0,
+                    help="per-pixel percentile over the sky files' means (leaves out stars that nod)")
+    a = ap.parse_args(argv)
+    a.workers = max(1, min(a.workers, MAX_WORKERS))
+    a.max_frames = a.max_frames or None
+    out = os.path.abspath(a.out or os.path.join(os.path.dirname(os.path.abspath(a.data_root)), "reduction",
+                                                f"calib_{a.tag}"))
+    t = a.tag
+    names = {"dark": f"gnomic_master_dark_{t}.fits", "noise": f"gnomic_noise_{t}.fits",
+             "bits": f"gnomic_badpix_{t}.fits", "bits_a": f"gnomic_badpix_{t}_array.fits",
+             "counts": f"badpix_counts_{t}.csv", "compare": f"badpix_compare_{t}.csv",
+             "png": f"badpix_{t}.png", "json": f"badpix_{t}.json", "inputs": f"inputs_{t}.csv",
+             "md5": f"MD5SUMS_{t}.txt"}
+    os.makedirs(out, exist_ok=True)
+    exists = [n for n in names.values() if os.path.exists(os.path.join(out, n))]
+    if exists:
+        print(f"products exist in {out}: {exists}; nothing written", file=sys.stderr)
+        return 2
+    work = os.path.join(out, f"work_{t}")
+    os.makedirs(work, exist_ok=False)
+    log(f"output {out}")
+
+    d = stack_set("darks", a.darks, a, work)
+    rows = d["ok_rows"]
+    s = d["stats"]
+    dark = calib.nanmedian_rows(s["mean"], rows)
+    noise = calib.nanmedian_rows(s["std"], rows)
+    third = max(1, len(rows) // 3)
+    early = calib.nanmedian_rows(s["mean"], rows[:third]) if len(rows) >= 3 else None
+    late = calib.nanmedian_rows(s["mean"], rows[-third:]) if len(rows) >= 3 else None
+    ld = stack_set("long_darks", a.long_darks, a, work)
+    long_dark = calib.nanmedian_rows(ld["stats"]["mean"], ld["ok_rows"]) if ld else None
+    sk = stack_set("sky", a.sky, a, work)
+    sky = calib.nanpercentile_rows(sk["stats"]["mean"], sk["ok_rows"], a.sky_percentile) if sk else None
+    log("flags")
+    res = badpix.make_mask(dark, noise, early, late, long_dark, d["exptime_s"],
+                           ld["exptime_s"] if ld else 0.0, sky, high_dark_adu=a.high_dark_adu,
+                           hot_rate=a.hot_rate, nsig=a.nsig)
+    bits = res["bits"]
+
+    def head(h: fits.Header, layout: str) -> fits.Header:
+        """Add the mask's description cards to a header (``layout`` names the arrangement)."""
+        h["ARRANGE"] = (layout, "DETECTOR_XY: D[Y,X]; ASSEMBLED: cold-test array A")
+        h["MASKTAG"] = t
+        h["GOODVAL"] = (0, "0 = good; bits below")
+        for n, b in badpix.BITS.items():
+            h[f"BIT{b}"] = (n, "skipped: " + res["skipped"][n] if n in res["skipped"] else "flag")
+        h["NSIG"] = a.nsig
+        h["HDARKADU"] = a.high_dark_adu
+        h["HOTRATE"] = a.hot_rate
+        h["SKYPCT"] = (a.sky_percentile, "sky percentile (response flags)")
+        h["MAXFRAME"] = (a.max_frames or 0, "frames read per file (0 = all)")
+        h["GREDVER"] = __version__
+        return h
+
+    hd = fits.Header()
+    hd["BUNIT"] = "ADU"
+    hd["ARRANGE"] = "DETECTOR_XY"
+    hd["NFILES"] = len(rows)
+    hd["EXPTIME"] = d["exptime_s"]
+    fits.PrimaryHDU(dark.astype(np.float32), header=hd).writeto(os.path.join(out, names["dark"]))
+    fits.PrimaryHDU(noise.astype(np.float32), header=hd).writeto(os.path.join(out, names["noise"]))
+    fits.PrimaryHDU(bits, header=head(fits.Header(), "DETECTOR_XY")).writeto(os.path.join(out, names["bits"]))
+    fits.PrimaryHDU(detector_to_array(bits).copy(), header=head(fits.Header(), "ASSEMBLED")).writeto(
+        os.path.join(out, names["bits_a"]))
+
+    import csv
+    crow = badpix.counts(bits)
+    with open(os.path.join(out, names["counts"]), "x", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(crow[0]))
+        w.writeheader()
+        w.writerows(crow)
+    cmp_rows = None
+    if a.compare:
+        old_a = fits.getdata(a.compare).astype(np.uint16)
+        cmp_rows = badpix.compare(bits, np.ascontiguousarray(array_to_detector(old_a)))
+        with open(os.path.join(out, names["compare"]), "x", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=list(cmp_rows[0]))
+            w.writeheader()
+            w.writerows(cmp_rows)
+    figure(os.path.join(out, names["png"]), dark, noise, bits, crow, t)
+    used = {k: [f.name for f in v["files"]] for k, v in (("darks", d), ("long_darks", ld), ("sky", sk)) if v}
+    with open(os.path.join(out, names["json"]), "x") as fh:
+        json.dump({"tag": t, "thresholds": res["thresholds"], "skipped": res["skipped"],
+                   "counts": crow, "compare": cmp_rows, "compare_file": a.compare, "files": used,
+                   "specs": {k: v["spec"] for k, v in (("darks", d), ("long_darks", ld), ("sky", sk)) if v},
+                   "max_frames": a.max_frames, "sky_percentile": a.sky_percentile, "version": __version__, "argv": sys.argv}, fh, indent=1)
+    allf = [f for v in (d, ld, sk) if v for f in v["files"]]
+    inventory.write_table(os.path.join(out, names["inputs"]), allf)
+    with open(os.path.join(out, names["md5"]), "x") as fh:
+        for k, n in names.items():
+            if k != "md5" and os.path.exists(os.path.join(out, n)):
+                fh.write(f"{md5(os.path.join(out, n))}  {n}\n")
+    anyr = [r for r in crow if r["flag"] == "ANY"][0]
+    log(f"done: {anyr['pct_all']:.2f}% of pixels flagged; {out}")
+    log(f"the work folder {work} holds per-file memmaps and can be moved to _to_delete after checking")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -16,7 +16,6 @@ import csv
 import gzip
 import hashlib
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -156,6 +155,7 @@ def main():
         os.makedirs(p, exist_ok=True)
 
     def star_frame(x, y, n=3):
+        """n frames as read of a star at detector (x, y) on a flat background with noise."""
         dd = np.full((2048, 2048), 3000.0) + rng.normal(0, 20, (2048, 2048))
         yy, xx = np.mgrid[0:2048, 0:2048]
         dd += 8000 * np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / (2 * 4.0 ** 2))

@@ -617,10 +617,12 @@ def build_sequences(rows: List[Dict]) -> List[Dict]:
         One sequences.csv row per sequence.
     """
     def key(r):
+        """Settings that must match within a sequence (OBJECT, timing, frames, layout, optics)."""
         return (str(r["OBJECT"]).strip(), _round(r["EXPTIME"]), _round(r["FRAMETIM"]),
                 r["n_frames_hdu"], r["layout"], r["optics"])
 
     def order(r):
+        """Sort key: DATE-OBS (files without one last), then file number and name."""
         t = parse_time(r["DATE-OBS"])
         return (t is None, t or dt.datetime.min, r["num"], r["name"])
 
@@ -940,7 +942,7 @@ def summarize(rows, seqs, other, card_rows, root, logs_info, ql_notes) -> str:
     text : str
         The summary.
     """
-    L = [f"# GNOMIC Data Assessment", "",
+    L = ["# GNOMIC Data Assessment", "",
          f"- Data root: `{root}`; written {dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%d %H:%M')} UTC.",
          f"- {len(rows)} FITS files, {sum(r['size_mb'] for r in rows) / 1e3:.1f} GB, in "
          f"{len(set(r['dir'] for r in rows))} folders; {len(seqs)} sequences.",

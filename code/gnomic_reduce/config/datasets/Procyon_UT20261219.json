@@ -1,0 +1,15 @@
+{
+ "settings": {
+  "folder": "UT20261218",
+  "kind": "SCIENCE",
+  "target": "Procyon",
+  "ut": "20261219",
+  "files": [1484, 1831],
+  "dark": "/Volumes/RAID64TB/GNOMIC/reduction/calib_UT20261219/gnomic_master_dark_UT20261219.fits",
+  "badpix": "/Volumes/RAID64TB/GNOMIC/reduction/calib_UT20261219/gnomic_badpix_UT20261219.fits",
+  "ra_hours": 7.655033194,
+  "dec_deg": 5.224987556,
+  "pa_source": "auto"
+ },
+ "notes": "Procyon, night of UT 2026-12-19 (Friday): files 1484-1831, 400 frames each at 11.86 ms exposure, 12 ms period, full frames (assessment of 2026-12-20). Files 1832-1884 come after a gap and are another sequence. Headers carry no LBT_PARA: angles are computed. Coordinates: ICRS J2000 07 39 18.11950 +05 13 29.9552 (Wikipedia infobox citing SIMBAD, 2026-12-20)."
+}
