@@ -2,7 +2,8 @@
 """Inventory the GNOMIC data folder and the observing logs, reading only.
 
 Walks the data root (default ``/Volumes/RAID64TB/GNOMIC/data``), reads the FITS headers of
-every ``GNOMIC_*.fits`` and ``GNOMIC_*.fits.gz`` file, groups the files into sequences, and
+every ``*.fits`` and ``*.fits.gz`` file outside ``old/`` (unless ``--include-old``) and outside
+sync staging folders, groups the files into sequences, and
 writes tables, a Markdown summary, quick-look images and the text of the observing logs into a
 new output folder. Nothing in the data root or the logs folder is written, moved or deleted, and
 no existing file is overwritten: the run stops if its output folder already exists.
@@ -64,9 +65,10 @@ DEFAULT_ROOT = "/Volumes/RAID64TB/GNOMIC/data"
 DEFAULT_LOGS = ("/Users/kevinwagner/Library/CloudStorage/Dropbox/Astrophysics/Research/"
                 "GNOMIC/test logs")
 
-#: GNOMIC file names: GNOMIC_[KIND_][TARGET_]UT<yyyymmdd>_<number>.fits[.gz]
+#: GNOMIC file names: GNOMIC_[KIND_][TARGET_]UT<yyyymmdd>_<number>[_<yyyymmdd>_<hhmmss>].fits[.gz]
+#: (the trailing date and time are in the dark files of UT 2026-12-18, whose numbers restart)
 NAME_RE = re.compile(r"^GNOMIC_(?:(?P<kind>[A-Z][A-Z0-9]*)_)?(?:(?P<target>.+?)_)?"
-                     r"UT(?P<ut>\d{8})_(?P<num>\d+)\.fits(?P<gz>\.gz)?$")
+                     r"UT(?P<ut>\d{8})_(?P<num>\d+)(?:_(?P<stamp>\d{8}_\d{6}))?\.fits(?P<gz>\.gz)?$")
 
 #: Header cards copied into files.csv when present (primary header first, then the frames' HDU).
 MAIN_CARDS = ["OBJECT", "OBJNAME", "DATE-OBS", "DATE-END", "EXPTIME", "FRAMETIM", "NFRAMES",
@@ -74,7 +76,13 @@ MAIN_CARDS = ["OBJECT", "OBJNAME", "DATE-OBS", "DATE-END", "EXPTIME", "FRAMETIM"
               "LBT_PAE", "GMETASRC", "GMETAMIS", "TEMPTRIP"]
 
 #: Keywords that split sequences when their value changes, besides kind, target and timing.
-OPTICS_RE = re.compile(r"(FILT|WHEEL|PUPIL|APER|LYOT|AGPM|SLIDE|_PW$|NOD|OFFSET)")
+OPTICS_RE = re.compile(r"(FILT|WHEEL|PUPIL|APER|LYOT|AGPM|SLIDE|SLD$|PW$|FW\d?$|^NIL_|^NIC_)")
+
+#: Telescope offsets (ROFFSETX, LOFFSETY, ...): positions within a sequence (nods or dithers), not splits.
+OFFSET_RE = re.compile(r"^[LR]?OFFSET[XY]$")
+
+#: Rounding of offsets when telling positions apart (the cards' units, arcsec at the LBT).
+OFFSET_ROUND = 2
 
 
 def open_stream(path: str):
@@ -407,6 +415,31 @@ def assemble(raw: np.ndarray) -> np.ndarray:
     return a[::-1, ::-1].T
 
 
+def parse_name(name: str) -> Dict:
+    """Split a file name into kind, target, UT date and number.
+
+    Parameters
+    ----------
+    name : str
+        File name. GNOMIC names follow ``NAME_RE``; any other name gets the kind ``OTHER:``
+        followed by its pattern (every digit run replaced by '#', so files of one series share
+        it), no target or UT date, and its last digit run as the number (-1 without one).
+
+    Returns
+    -------
+    fields : dict
+        ``kind``, ``target``, ``ut`` and ``num``.
+    """
+    m = NAME_RE.match(name)
+    if m:
+        return dict(kind=m.group("kind") or "", target=m.group("target") or "", ut=m.group("ut"),
+                    num=int(m.group("num")))
+    stem = re.sub(r"\.fits(\.gz)?$", "", name, flags=re.I)
+    digits = re.findall(r"\d+", stem)
+    return dict(kind="OTHER:" + re.sub(r"\d+", "#", stem), target="", ut="",
+                num=int(digits[-1]) if digits else -1)
+
+
 def file_row(path: str, root: str, res: Dict) -> Dict:
     """Build a files.csv row from a scan.
 
@@ -425,15 +458,14 @@ def file_row(path: str, root: str, res: Dict) -> Dict:
         Columns of files.csv.
     """
     name = os.path.basename(path)
-    m = NAME_RE.match(name)
+    nm = parse_name(name)
     st = os.stat(path)
     hd = res["headers"]
     row = OrderedDict(
         path=os.path.relpath(path, root), dir=os.path.relpath(os.path.dirname(path), root),
         name=name, gz=path.endswith(".gz"), size_mb=round(st.st_size / 1e6, 3),
         mtime=dt.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%dT%H:%M:%S"),
-        kind=(m.group("kind") or "") if m else "", target=(m.group("target") or "") if m else "",
-        ut=m.group("ut") if m else "", num=int(m.group("num")) if m else -1,
+        kind=nm["kind"], target=nm["target"], ut=nm["ut"], num=nm["num"],
         status=res["status"], layout=layout_of(res["shape"]),
         shape="x".join(str(v) for v in res["shape"]) if res["shape"] else "",
         n_frames_hdu=res["shape"][0] if res["shape"] and len(res["shape"]) == 3 else (1 if res["shape"] else 0),
@@ -443,7 +475,33 @@ def file_row(path: str, root: str, res: Dict) -> Dict:
         v = card(hd, k)
         row[k] = "" if v is None else v
     row["optics"] = json.dumps(optics_cards(hd), sort_keys=True)
+    row["offsets"] = json.dumps(offset_cards(hd), sort_keys=True)
     return row
+
+
+def offset_cards(headers: List[Tuple[int, str, fits.Header]]) -> Dict[str, float]:
+    """Collect the telescope offsets of a file, rounded.
+
+    Parameters
+    ----------
+    headers : list of (int, str, Header)
+        The file's headers.
+
+    Returns
+    -------
+    offsets : dict
+        Keyword to value rounded to ``OFFSET_ROUND`` decimals, for keywords matching
+        ``OFFSET_RE`` whose value is a number, first header first.
+    """
+    out: Dict[str, float] = {}
+    for _, _, h in headers:
+        for k in h.keys():
+            if k and k not in out and OFFSET_RE.match(k):
+                try:
+                    out[k] = round(float(h[k]), OFFSET_ROUND) + 0.0
+                except (TypeError, ValueError):
+                    pass
+    return out
 
 
 def optics_cards(headers: List[Tuple[int, str, fits.Header]]) -> Dict[str, str]:
@@ -494,22 +552,25 @@ def _scan_task(args) -> Tuple[Dict, Dict]:
     return row, cards
 
 
-def find_files(root: str) -> Tuple[List[str], Dict[str, Counter]]:
-    """List the GNOMIC files under the data root.
+def find_files(root: str, skip_dirs: Tuple[str, ...] = ("old",)) -> Tuple[List[str], Dict[str, Counter]]:
+    """List the FITS files under the data root.
 
     Parameters
     ----------
     root : str
         Data root.
+    skip_dirs : tuple of str, default ("old",)
+        Names of top-level folders of the root that are counted but not read.
 
     Returns
     -------
     files : list of str
-        Paths of ``GNOMIC_*.fits`` and ``GNOMIC_*.fits.gz`` files, sorted, outside folders whose
-        name starts with '_' or '.' (sync staging such as ``_incoming``, and ``_to_delete``).
+        Paths of ``*.fits`` and ``*.fits.gz`` files (any name; case ignored), sorted, outside
+        ``skip_dirs`` and outside folders whose name starts with '_' or '.' (sync staging such
+        as ``_incoming``, ``_to_delete``, ``__pycache__``).
     other : dict
-        For each directory (relative to the root), a Counter of what else is there: 'staging
-        folder files', 'partial (.part)', 'other FITS', 'other'.
+        For each directory (relative to the root), a Counter of what else is there: 'skipped
+        folder files', 'staging folder files', 'partial (.part)', 'other'.
     """
     files: List[str] = []
     other: Dict[str, Counter] = defaultdict(Counter)
@@ -517,20 +578,19 @@ def find_files(root: str) -> Tuple[List[str], Dict[str, Counter]]:
         rel = os.path.relpath(d, root)
         keep = []
         for s in sorted(subdirs):
-            if s.startswith(("_", ".")):
+            if s.startswith(("_", ".")) or (rel == "." and s in skip_dirs):
                 n = sum(len(f) for _, _, f in os.walk(os.path.join(d, s)))
-                other[os.path.join(rel, s)]["staging folder files"] += n
+                what = "staging folder files" if s.startswith(("_", ".")) else "skipped folder files"
+                other[os.path.join(rel, s)][what] += n
             else:
                 keep.append(s)
         subdirs[:] = keep
         for n in names:
             p = os.path.join(d, n)
-            if n.startswith("GNOMIC_") and (n.endswith(".fits") or n.endswith(".fits.gz")):
+            if re.search(r"\.fits(\.gz)?$", n, re.I) and not n.startswith("."):
                 files.append(p)
             elif n.endswith(".part"):
                 other[rel]["partial (.part)"] += 1
-            elif re.search(r"\.fits(\.gz)?$", n, re.I):
-                other[rel]["other FITS"] += 1
             elif not n.startswith("."):
                 other[rel]["other"] += 1
     return sorted(files), other
@@ -539,10 +599,12 @@ def find_files(root: str) -> Tuple[List[str], Dict[str, Counter]]:
 def build_sequences(rows: List[Dict]) -> List[Dict]:
     """Group files into sequences.
 
-    A sequence is a run of files of one directory, in order of UT date and file number, with
-    the same kind, target, OBJECT, EXPTIME, FRAMETIM, frame count, layout and optics cards.
-    A gap in file numbers or more than ``max(300 s, 10 x median spacing)`` between DATE-OBS
-    values also starts a new sequence.
+    Files are first split into name families (directory, kind, target and UT date of the name),
+    since one folder can hold several families whose file numbers overlap. Within a family they
+    are ordered by DATE-OBS (then file number and name), and a sequence is a run of files with
+    the same OBJECT, EXPTIME, FRAMETIM, frame count, layout and optics cards. A file number that
+    does not follow the previous one, or more than ``max(300 s, 10 x median spacing)`` between
+    DATE-OBS values, also starts a new sequence.
 
     Parameters
     ----------
@@ -555,15 +617,19 @@ def build_sequences(rows: List[Dict]) -> List[Dict]:
         One sequences.csv row per sequence.
     """
     def key(r):
-        return (r["dir"], r["kind"], r["target"], str(r["OBJECT"]).strip(), _round(r["EXPTIME"]),
-                _round(r["FRAMETIM"]), r["n_frames_hdu"], r["layout"], r["optics"])
+        return (str(r["OBJECT"]).strip(), _round(r["EXPTIME"]), _round(r["FRAMETIM"]),
+                r["n_frames_hdu"], r["layout"], r["optics"])
 
-    by_dir: Dict[str, List[Dict]] = defaultdict(list)
+    def order(r):
+        t = parse_time(r["DATE-OBS"])
+        return (t is None, t or dt.datetime.min, r["num"], r["name"])
+
+    by_fam: Dict[Tuple[str, str, str, str], List[Dict]] = defaultdict(list)
     for r in rows:
-        by_dir[r["dir"]].append(r)
+        by_fam[(r["dir"], r["kind"], r["target"], r["ut"])].append(r)
     seqs: List[Dict] = []
-    for d in sorted(by_dir):
-        rs = sorted(by_dir[d], key=lambda r: (r["ut"], r["num"], r["name"]))
+    for fam in sorted(by_fam, key=lambda k: (k[0], min((order(r)[:2] for r in by_fam[k])))):
+        rs = sorted(by_fam[fam], key=order)
         times = [parse_time(r["DATE-OBS"]) for r in rs]
         steps = [(b - a).total_seconds() for a, b in zip(times, times[1:]) if a and b and b > a]
         gap = max(300.0, 10 * float(np.median(steps))) if steps else 300.0
@@ -573,8 +639,7 @@ def build_sequences(rows: List[Dict]) -> List[Dict]:
             if cur:
                 p = rs[cur[-1]]
                 tp, tc = times[cur[-1]], times[i]
-                new = (key(r) != key(p) or (r["num"] >= 0 and p["num"] >= 0 and r["ut"] == p["ut"]
-                                             and r["num"] != p["num"] + 1)
+                new = (key(r) != key(p) or (r["num"] >= 0 and p["num"] >= 0 and r["num"] != p["num"] + 1)
                        or (tp and tc and (tc - tp).total_seconds() > gap))
             if new and cur:
                 seqs.append(_seq_row([rs[j] for j in cur], [times[j] for j in cur], len(seqs)))
@@ -640,9 +705,10 @@ def _seq_row(rs: List[Dict], ts: List[Optional[dt.datetime]], n: int) -> Dict:
     -------
     row : dict
         sequences.csv row. ``t_frames_s`` is the summed NFRAMES x EXPTIME over the files that
-        carry both (EXPTIME in ms, as gamma writes it), ``efficiency`` that over the span from
-        the first DATE-OBS to the last DATE-END, and ``pa_range_deg`` the spread of LBT_PARA and
-        LBT_PAE (999 left out).
+        carry both (EXPTIME in s, as in GNOMIC headers), ``efficiency`` that over the span from
+        the first DATE-OBS to the last DATE-END, ``pa_range_deg`` the spread of LBT_PARA and
+        LBT_PAE (999 left out), and ``n_positions`` / ``positions`` the distinct rounded
+        telescope offsets with their file counts, in order of first use.
     """
     sid = f"S{n:04d}"
     for r in rs:
@@ -654,10 +720,14 @@ def _seq_row(rs: List[Dict], ts: List[Optional[dt.datetime]], n: int) -> Dict:
     for r in rs:
         nf, ex = _num(r["NFRAMES"]) or r["n_frames_hdu"], _num(r["EXPTIME"])
         if nf and ex:
-            t_frames += nf * ex / 1000.0
+            t_frames += nf * ex
     span = (max(ends) - min(t_ok)).total_seconds() if t_ok and ends else None
     pas = [x for r in rs for x in (_num(r["LBT_PARA"]), _num(r["LBT_PAE"])) if x is not None]
     statuses = Counter("ok" if r["status"] == "ok" else r["status"].split(":")[0] for r in rs)
+    pos = Counter()
+    for r in rs:
+        o = json.loads(r.get("offsets") or "{}")
+        pos[" ".join(f"{k}={v:g}" for k, v in sorted(o.items()))] += 1
     f = rs[0]
     return OrderedDict(
         seq=sid, dir=f["dir"], ut=f["ut"], kind=f["kind"], target=f["target"],
@@ -670,6 +740,8 @@ def _seq_row(rs: List[Dict], ts: List[Optional[dt.datetime]], n: int) -> Dict:
         efficiency=round(t_frames / span, 3) if span and t_frames else "",
         pa_start=pas[0] if pas else "", pa_end=pas[-1] if pas else "",
         pa_range_deg=round(max(pas) - min(pas), 2) if pas else "",
+        n_positions=len([p for p in pos if p]),
+        positions="; ".join(f"{p} ({n})" for p, n in pos.items() if p),
         size_gb=round(sum(r["size_mb"] for r in rs) / 1e3, 2),
         status=";".join(f"{k} {v}" for k, v in sorted(statuses.items())),
         optics=f["optics"])
@@ -731,7 +803,7 @@ def quicklook(seq: Dict, rows: List[Dict], root: str, out_png: str) -> str:
         for sp in ax.spines.values():
             sp.set_visible(True)
     fig.suptitle(f"{seq['seq']}: {seq['dir']}, {seq['kind'] or '-'} {seq['target'] or ''}, "
-                 f"EXPTIME {seq['EXPTIME']} ms, Frame Period {seq['FRAMETIM']} ms, {seq['n_files']} Files",
+                 f"EXPTIME {seq['EXPTIME']} s, Frame Period {seq['FRAMETIM']} s, {seq['n_files']} Files",
                  fontsize=9)
     if os.path.exists(out_png):
         plt.close(fig)
@@ -870,7 +942,7 @@ def summarize(rows, seqs, other, card_rows, root, logs_info, ql_notes) -> str:
     """
     L = [f"# GNOMIC Data Assessment", "",
          f"- Data root: `{root}`; written {dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%d %H:%M')} UTC.",
-         f"- {len(rows)} GNOMIC files, {sum(r['size_mb'] for r in rows) / 1e3:.1f} GB, in "
+         f"- {len(rows)} FITS files, {sum(r['size_mb'] for r in rows) / 1e3:.1f} GB, in "
          f"{len(set(r['dir'] for r in rows))} folders; {len(seqs)} sequences.",
          f"- Logs: {logs_info}", ""]
     bad = [r for r in rows if r["status"] != "ok"]
@@ -895,14 +967,14 @@ def summarize(rows, seqs, other, card_rows, root, logs_info, ql_notes) -> str:
             L.append(f"- `{d}`: " + ", ".join(f"{k} {v}" for k, v in sorted(other[d].items())))
 
     L += ["", "## Sequences", "",
-          "EXPTIME and frame period in ms. Efficiency = summed frame exposure / (last DATE-END − first DATE-OBS). "
-          "PA range from LBT_PARA and LBT_PAE (999 left out).", "",
-          "| Seq | Folder | UT | Kind | Target | OBJECT | EXPTIME / Period | Frames × Files | Layout | Start (UTC) | Span (min) | Eff. | PA Range (°) | GB | Status | Quick Look |",
-          "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+          "EXPTIME and frame period in s, as in the headers. Efficiency = summed frame exposure / (last DATE-END − first DATE-OBS). "
+          "PA range from LBT_PARA and LBT_PAE (999 left out). Positions: distinct telescope offsets (ROFFSET/LOFFSET, rounded to 0.01), listed in sequences.csv.", "",
+          "| Seq | Folder | UT | Kind | Target | OBJECT | EXPTIME / Period | Frames × Files | Layout | Start (UTC) | Span (min) | Eff. | PA Range (°) | Positions | GB | Status | Quick Look |",
+          "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for s in seqs:
         L.append(f"| {s['seq']} | `{s['dir']}` | {s['ut']} | {s['kind']} | {s['target']} | {s['OBJECT']} | "
                  f"{s['EXPTIME']} / {s['FRAMETIM']} | {s['frames_per_file']} × {s['n_files']} | {s['layout']} | "
-                 f"{s['start'][:19]} | {s['span_min']} | {s['efficiency']} | {s['pa_range_deg']} | {s['size_gb']} | "
+                 f"{s['start'][:19]} | {s['span_min']} | {s['efficiency']} | {s['pa_range_deg']} | {s['n_positions']} | {s['size_gb']} | "
                  f"{s['status']} | {ql_notes.get(s['seq'], 'off') or 'yes'} |")
 
     L += ["", "## Header Cards by Folder and UT Date", "",
@@ -950,6 +1022,7 @@ def main(argv: List[str]) -> int:
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--no-quicklook", action="store_true")
     ap.add_argument("--deep", action="store_true")
+    ap.add_argument("--include-old", action="store_true", help="also read the data root's old/ folder")
     a = ap.parse_args(argv)
     root = os.path.abspath(a.data_root)
     if not os.path.isdir(root):
@@ -964,8 +1037,8 @@ def main(argv: List[str]) -> int:
     t0 = time.time()
     print(f"data root {root}\noutput    {out}", flush=True)
 
-    files, other = find_files(root)
-    print(f"{len(files)} GNOMIC files; reading headers with {a.workers} workers", flush=True)
+    files, other = find_files(root, skip_dirs=() if a.include_old else ("old",))
+    print(f"{len(files)} FITS files; reading headers with {a.workers} workers", flush=True)
     rows, card_rows = [], []
     inv: Dict[Tuple[str, str, str], Dict] = {}
     last = time.time()
