@@ -258,22 +258,42 @@ def main():
     assert np.array_equal(layout.array_to_detector(fits.getdata(os.path.join(calib, "gnomic_badpix_SYN_array.fits"))), bits)
     k = truth["kinds"]
     ordinary = ~(k["low_clip"] | k["high_dark"] | k["hot"] | k["noisy"] | k["unstable"])
+    # HIGH_DARK: where the sky was read (the subframe), only pixels with no room for the sky are
+    # flagged (dark + 1.5 x sky signal of 2700-3700 ADU at full scale: dark above about 10850-12400);
+    # elsewhere the fixed 8000 ADU cut
+    # judged per 64 x 64 px block: blocks touching the subframe have a known sky; blocks wholly in
+    # its lit disk have the full sky signal
+    x0, y0, nx, ny = truth["sub"]
+    read = np.zeros(bits.shape, bool)
+    read[y0:y0 + ny, x0:x0 + nx] = True
+    litd = np.zeros(bits.shape, bool)
+    litd[y0:y0 + ny, x0:x0 + nx] = truth["lit"]
+    blk = lambda m, f: np.repeat(np.repeat(f(m.reshape(32, 64, 32, 64), axis=(1, 3)), 64, 0), 64, 1)
+    touched, full_lit = blk(read, np.any), blk(litd, np.all)
+    dk = truth["dark"]
+    hdb = (bits & 4) != 0
+    hd_out = hdb[k["high_dark"] & ~touched].mean()
+    hd_full = hdb[k["high_dark"] & full_lit & (dk > 12600)].mean()
+    hd_room = hdb[k["high_dark"] & full_lit & (dk < 10700)].mean()
+    print(f"    mask: HIGH_DARK where no sky was read {100 * hd_out:.1f}%; in fully lit blocks, of high darks above "
+          f"12600 ADU {100 * hd_full:.1f}%, below 10700 ADU {100 * hd_room:.1f}%")
+    assert hd_out > 0.99 and hd_full > 0.99 and hd_room < 0.01
     found = {
         "LOW_CLIP": ((bits & 1) != 0)[k["low_clip"]].mean(),
-        "HIGH_DARK": ((bits & 4) != 0)[k["high_dark"]].mean(),
+        "HIGH_DARK": hd_out,
         "HOT": ((bits & 8) != 0)[k["hot"]].mean(),
         "NOISY": ((bits & 16) != 0)[k["noisy"]].mean(),
         "UNSTABLE": ((bits & 128) != 0)[k["unstable"]].mean(),
     }
     false_any = (bits != 0)[ordinary].mean()
-    x0, y0, nx, ny = truth["sub"]
     resp_false = (((bits & 96) != 0)[y0:y0 + ny, x0:x0 + nx])[ordinary[y0:y0 + ny, x0:x0 + nx]].mean()
     print("    mask: found share per kind", {kk: round(float(v), 4) for kk, v in found.items()},
           f"false flags on ordinary pixels {100 * false_any:.3f}% (response flags in the subframe {100 * resp_false:.3f}%)")
     assert found["LOW_CLIP"] > 0.99 and found["HIGH_DARK"] > 0.99 and found["HOT"] > 0.95
     assert found["NOISY"] > 0.95 and found["UNSTABLE"] > 0.8
     assert false_any < 0.005 and resp_false < 0.005
-    print("ok  bad-pixel mask: every injected kind found by its flag; under 0.5% false flags")
+    print("ok  bad-pixel mask: every injected kind found by its flag; HIGH_DARK by headroom where the sky "
+          "was read; under 0.5% false flags")
 
     ds = {"settings": {
         "data_root": data, "out_root": os.path.join(work, "reduction"), "folder": "NIGHT", "kind": "SCIENCE",

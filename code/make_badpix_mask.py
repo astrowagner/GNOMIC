@@ -247,7 +247,12 @@ def main(argv: List[str]) -> int:
     ap.add_argument("--workers", type=int, default=MAX_WORKERS)
     ap.add_argument("--max-frames", type=int, default=100, help="frames read per file (0 = all)")
     ap.add_argument("--nsig", type=float, default=5.0)
-    ap.add_argument("--high-dark-adu", type=float, default=8000.0)
+    ap.add_argument("--high-dark-adu", type=float, default=8000.0,
+                    help="HIGH_DARK cut where the sky is unknown, or everywhere with --high-dark-rule fixed")
+    ap.add_argument("--high-dark-rule", choices=("headroom", "fixed"), default="headroom",
+                    help="headroom: flag where dark + --headroom x local sky signal reaches --full-scale-adu")
+    ap.add_argument("--headroom", type=float, default=1.5, help="sky signal multiple that must fit under full scale")
+    ap.add_argument("--full-scale-adu", type=float, default=16382.5, help="top of the ADC range")
     ap.add_argument("--hot-rate", type=float, default=3e4)
     ap.add_argument("--lit-frac", type=float, default=0.5,
                     help="response judged where the sky's block median reaches this share of its median")
@@ -291,7 +296,16 @@ def main(argv: List[str]) -> int:
     res = badpix.make_mask(dark, noise, early, late, long_dark, d["exptime_s"],
                            ld["exptime_s"] if ld else 0.0, sky, high_dark_adu=a.high_dark_adu,
                            hot_rate=a.hot_rate, nsig=a.nsig, lit_frac=a.lit_frac, lit_margin=a.lit_margin,
-                           sky_sat_adu=a.sky_sat_adu)
+                           sky_sat_adu=a.sky_sat_adu,
+                           headroom=a.headroom if a.high_dark_rule == "headroom" else None,
+                           full_scale_adu=a.full_scale_adu)
+    hd = res["thresholds"]["HIGH_DARK"]
+    if hd["rule"] == "headroom":
+        log(f"HIGH_DARK by headroom (dark + {hd['headroom']} x sky signal >= {hd['full_scale_adu']} ADU) where the "
+            f"sky is known ({hd['pct_sky_known']:.1f}% of the detector), dark > {hd['fixed_adu_where_sky_unknown']:.0f} "
+            f"ADU elsewhere: {hd['pct_flagged']:.2f}% flagged (the fixed cut alone: {hd['pct_fixed_rule_would_flag']:.2f}%)")
+    else:
+        log(f"HIGH_DARK by the fixed cut, dark > {hd['adu']:.0f} ADU")
     if res["lit"] is not None:
         log(f"response flags judged on {100 * res['lit'].mean():.1f}% of the detector (lit, unsaturated, "
             f"{a.lit_margin:.0f} px from the field's edge)")
@@ -306,6 +320,9 @@ def main(argv: List[str]) -> int:
             h[f"BIT{b}"] = (n, ("skipped: " + res["skipped"][n])[:44] if n in res["skipped"] else "flag")
         h["NSIG"] = a.nsig
         h["HDARKADU"] = a.high_dark_adu
+        h["HDARKRUL"] = (a.high_dark_rule, "HIGH_DARK rule: headroom or fixed")
+        h["HEADROOM"] = (a.headroom, "HIGH_DARK: sky signal multiple under full scale")
+        h["FULLSCAL"] = (a.full_scale_adu, "HIGH_DARK: top of the ADC range, ADU")
         h["HOTRATE"] = a.hot_rate
         h["SKYPCT"] = (a.sky_percentile, "sky percentile (response flags)")
         h["MAXFRAME"] = (a.max_frames or 0, "frames read per file (0 = all)")

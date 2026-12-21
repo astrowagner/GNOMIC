@@ -8,7 +8,10 @@ Bit   Name           Rule (my defaults; each threshold is a parameter)
 ====  =============  ==================================================================
 1     LOW_CLIP       master dark at most ``low_clip_adu`` (0.5): reads 0, below the ADC's zero
 2     HIGH_CLIP      master dark at least ``high_clip_adu`` (16382.5): the ADC's top
-4     HIGH_DARK      master dark above ``high_dark_adu`` (8000): stuck high
+4     HIGH_DARK      no room for the sky: master dark plus ``headroom`` (1.5) times the local sky
+                     signal (64 x 64 px block median of sky minus dark) reaches ``full_scale_adu``
+                     (16382.5); where the sky is unknown (not read, or no sky files), master dark
+                     above ``high_dark_adu`` (8000), the cold test's rule
 8     HOT            dark rate above ``hot_rate`` (3e4 ADU/s), from two dark exposure times,
                      or saturated (``high_clip_adu``) in the longer dark only
 16    NOISY          temporal noise above the quadrant's median + ``nsig`` (5) robust sigma
@@ -124,7 +127,8 @@ def make_mask(dark: np.ndarray, noise: np.ndarray, early: Optional[np.ndarray] =
               low_clip_adu: float = 0.5, high_clip_adu: float = 16382.5, high_dark_adu: float = 8000.0,
               hot_rate: float = 3e4, nsig: float = 5.0, low_resp: float = 0.5,
               high_resp: float = 1.5, lit_frac: float = 0.5, lit_margin: float = 32.0,
-              sky_sat_adu: float = 11000.0) -> Dict:
+              sky_sat_adu: float = 11000.0, headroom: Optional[float] = 1.5,
+              full_scale_adu: float = 16382.5) -> Dict:
     """Make the bit mask.
 
     Parameters
@@ -151,6 +155,12 @@ def make_mask(dark: np.ndarray, noise: np.ndarray, early: Optional[np.ndarray] =
         Where the response is judged (``lit_field``).
     sky_sat_adu : float, default 11000
         Sky values at or above this (raw) are saturated and not judged.
+    headroom : float or None, default 1.5
+        HIGH_DARK where the master dark plus this many times the local sky signal reaches
+        ``full_scale_adu``; the factor allows for a brighter sky than the ``sky`` percentile.
+        None uses the fixed ``high_dark_adu`` cut everywhere.
+    full_scale_adu : float, default 16382.5
+        Top of the ADC range, ADU (the HIGH_CLIP cut).
 
     Returns
     -------
@@ -167,8 +177,24 @@ def make_mask(dark: np.ndarray, noise: np.ndarray, early: Optional[np.ndarray] =
     nan = ~np.isfinite(dark)
     bits[(dark <= low_clip_adu) & ~nan] |= BITS["LOW_CLIP"]
     bits[(dark >= high_clip_adu) & ~nan] |= BITS["HIGH_CLIP"]
-    bits[(dark > high_dark_adu) & ~nan] |= BITS["HIGH_DARK"]
-    thr.update(LOW_CLIP=low_clip_adu, HIGH_CLIP=high_clip_adu, HIGH_DARK=high_dark_adu)
+    fixed_hd = (dark > high_dark_adu) & ~nan
+    thr.update(LOW_CLIP=low_clip_adu, HIGH_CLIP=high_clip_adu)
+    if sky is not None and headroom is not None:
+        clip = (bits & (BITS["LOW_CLIP"] | BITS["HIGH_CLIP"])) != 0
+        sig = sky - dark
+        local = block_median(sig, ~clip & ~nan & np.isfinite(sig))
+        known = np.isfinite(local)
+        need = dark + float(headroom) * np.clip(np.nan_to_num(local), 0, None)
+        hd = (known & (need >= full_scale_adu) & ~nan) | (~known & fixed_hd)
+        bits[hd] |= BITS["HIGH_DARK"]
+        thr["HIGH_DARK"] = {"rule": "headroom", "headroom": float(headroom), "full_scale_adu": full_scale_adu,
+                            "fixed_adu_where_sky_unknown": high_dark_adu,
+                            "pct_sky_known": round(100.0 * float(known.mean()), 3),
+                            "pct_flagged": round(100.0 * float(hd.mean()), 4),
+                            "pct_fixed_rule_would_flag": round(100.0 * float(fixed_hd.mean()), 4)}
+    else:
+        bits[fixed_hd] |= BITS["HIGH_DARK"]
+        thr["HIGH_DARK"] = {"rule": "fixed", "adu": high_dark_adu}
     base_bad = (bits & (BITS["LOW_CLIP"] | BITS["HIGH_CLIP"] | BITS["HIGH_DARK"])) != 0
     judged = ~base_bad & ~nan
 

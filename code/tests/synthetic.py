@@ -267,5 +267,5 @@ def make_night(root: str, seed: int = 1, n_files: int = 24, n_frames: int = 20, 
                  "ROFFSETX": 0.0, "ROFFSETY": 0.0 if nodk == 0 else 1.2}
         write(os.path.join(root, "NIGHT", f"GNOMIC_SCIENCE_Synth_UT20261219_{k + 1:05d}.fits"),
               np.stack(frames), cards, gz=(k % 5 == 3))
-    return {"pa": pas, "pos": pos, "kinds": kinds, "companion": companion, "sub": (x0, y0, nx, ny), "lit": lit,
+    return {"pa": pas, "pos": pos, "kinds": kinds, "dark": dark, "companion": companion, "sub": (x0, y0, nx, ny), "lit": lit,
             "fwhm": fwhm, "ra_h": ra_h, "dec_d": dec_d}
