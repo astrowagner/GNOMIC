@@ -18,7 +18,9 @@ names without one), ``target``, ``ut`` and ``files`` (first-last file numbers). 
 the darks at the science frames' EXPTIME and FRAMETIM; ``--long-darks`` (optional) a longer
 exposure, for HOT; ``--sky`` (optional) science files at more than one nod position, for
 LOW_RESP and HIGH_RESP: the sky is the per-pixel ``--sky-percentile`` (default 20) over the
-files' mean frames, which leaves out a star that covers a pixel in fewer than 80% of them. The flags and thresholds are in ``gnomic_reduce.badpix``.
+files' mean frames, which leaves out a star that covers a pixel in fewer than 80% of them. The
+response is judged only inside the lit field, ``--lit-margin`` px back from its edge, where the
+sky is below ``--sky-sat-adu`` (``badpix.lit_field``); elsewhere it is not flagged. The flags and thresholds are in ``gnomic_reduce.badpix``.
 
 Outputs (in ``--out``, default ``<out root>/calib_<tag>``)
 ------------------------------------------------------------
@@ -247,6 +249,10 @@ def main(argv: List[str]) -> int:
     ap.add_argument("--nsig", type=float, default=5.0)
     ap.add_argument("--high-dark-adu", type=float, default=8000.0)
     ap.add_argument("--hot-rate", type=float, default=3e4)
+    ap.add_argument("--lit-frac", type=float, default=0.5,
+                    help="response judged where the sky's block median reaches this share of its median")
+    ap.add_argument("--lit-margin", type=float, default=32.0, help="pixels kept back from the lit field's edge")
+    ap.add_argument("--sky-sat-adu", type=float, default=11000.0, help="sky at or above this is saturated (not judged)")
     ap.add_argument("--sky-percentile", type=float, default=20.0,
                     help="per-pixel percentile over the sky files' means (leaves out stars that nod)")
     a = ap.parse_args(argv)
@@ -284,7 +290,11 @@ def main(argv: List[str]) -> int:
     log("flags")
     res = badpix.make_mask(dark, noise, early, late, long_dark, d["exptime_s"],
                            ld["exptime_s"] if ld else 0.0, sky, high_dark_adu=a.high_dark_adu,
-                           hot_rate=a.hot_rate, nsig=a.nsig)
+                           hot_rate=a.hot_rate, nsig=a.nsig, lit_frac=a.lit_frac, lit_margin=a.lit_margin,
+                           sky_sat_adu=a.sky_sat_adu)
+    if res["lit"] is not None:
+        log(f"response flags judged on {100 * res['lit'].mean():.1f}% of the detector (lit, unsaturated, "
+            f"{a.lit_margin:.0f} px from the field's edge)")
     bits = res["bits"]
 
     def head(h: fits.Header, layout: str) -> fits.Header:

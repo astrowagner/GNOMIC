@@ -179,6 +179,22 @@ def main():
     assert q[0, 0] == 6 and q[1500, 0] == 5 and q[0, 1500] == 2 and q[1500, 1500] == 1
     print("ok  layout: synthetic raw writer inverts raw_to_detector; A <-> D round trip; quadrants")
 
+    # star finding with a field stop brighter than the star (as on sky, UT 2026-12-19)
+    from gnomic_reduce.config import load_settings
+    from gnomic_reduce.stars import allowed_region, find_stars
+    st0 = load_settings(None, {"n_stars": 1})
+    yy, xx = np.mgrid[0:800, 0:1000]
+    lit = (xx - 500) ** 2 + (yy - 400) ** 2 <= 330 ** 2
+    img = np.where(lit, 9000.0, 800.0) + rng.normal(0, 20, (800, 1000))
+    img += synthetic.gauss(800, 1000, 620.0, 470.0, 8.0, 1500.0)
+    img[rng.random(img.shape) < 0.3] = np.nan
+    plain = find_stars(img, st0)
+    reg = find_stars(img, st0, allowed_region(img, st0))
+    assert plain and np.hypot(plain[0][0] - 620, plain[0][1] - 470) > 20, plain
+    assert reg and np.hypot(reg[0][0] - 620, reg[0][1] - 470) < 1.0, reg
+    print(f"ok  star finding: an 8200 ADU field-stop edge beats a 1500 ADU star without the search region "
+          f"(found {plain[0][0]:.0f}, {plain[0][1]:.0f}); with it the star is found at {reg[0][0]:.2f}, {reg[0][1]:.2f}")
+
     t_start = dt.datetime(2026, 12, 19, 6, 30, 0)
     from astropy import units as u
     from astropy.time import Time
@@ -273,6 +289,15 @@ def main():
     assert os.path.exists(os.path.join(out, "Synth_UT20261219_s1_frametags1_bin.csv"))
     assert tree_md5(data) == before
     print("ok  data folder unchanged (MD5 of every file)")
+    from gnomic_reduce import coadd as _coadd, inventory as _inv
+    from gnomic_reduce.config import load_settings as _ls
+    stv = _ls(ds_path, {"file_step": 5, "coadds_per_file": 1})
+    sel = _inv.select_files(stv)
+    assert [int(os.path.basename(x)[-10:-5].lstrip("0") or 0) if x.endswith(".fits") else int(os.path.basename(x)[-13:-8])
+            for x in sel] == [1, 6, 11, 16, 21], sel
+    plan = _coadd.plan(_inv.build(stv, log=lambda m: None), stv)
+    assert len(plan) == 5 and all(r["i0"] == 0 and r["n"] == 10 for r in plan), plan
+    print("ok  survey settings: file_step 5 takes files 1, 6, 11, 16, 21; coadds_per_file 1 keeps each file's first coadd")
     assert cli_main([ds_path]) == 2
     assert cli_main([ds_path, "--set", "bg_nn=3"]) == 2
     print("ok  faults: a second run into the same folder and an unknown setting are refused")

@@ -12,14 +12,16 @@ Prints
 ------
 - The bad-pixel mask's share of pixels per bit (from the mask named in the run's settings) and
   in all.
+- The share of the frame searched for stars (``work/allowed.npy``, when the run made one).
 - For each aperture (s1, s2): the spread of its position over the coadds (median, 1st and 99th
-  percentile of X and Y), its peak S/N, and how many of its positions are whole pixels (a sign
-  that one pixel, not a star, made the peak).
+  percentile of X and Y, and standard deviation) and its peak S/N. A spread far below a pixel,
+  in data without nods or guiding, points to a fixed feature rather than a star.
 
 Figure ``inspect/inspect_stars_<time>.png``
 -------------------------------------------
 Top row: three coadds, whole frame in detector X/Y (Y up), Inferno, 1st-99.5th percentile of
-the good pixels, bad pixels gray, star images circled (s1 white, s2 cyan). Bottom row: 81 x 81 px
+the good pixels, bad pixels gray, star images circled (s1 white, s2 cyan), the edge of the
+search region drawn in white where the run saved one. Bottom row: 81 x 81 px
 around s1 and s2 of the first of them, bad pixels gray; and the positions of s1 and s2 against
 time, minus their medians (X filled, Y open; keyed above the panel).
 """
@@ -78,16 +80,20 @@ def main(argv):
             print(f"  {name:10s} (bit {b:3d}): {100 * ((bits & b) != 0).mean():6.2f}%")
         print(f"  any flag         : {100 * (bits != 0).mean():6.2f}%")
 
+    allowed = None
+    if os.path.exists(os.path.join(work, "allowed.npy")):
+        allowed = np.load(os.path.join(work, "allowed.npy"))
+        print(f"search region: {100 * allowed.mean():.1f}% of the frame")
     stars = ss["stars"]
     for k in range(int(st["n_stars"])):
         p = np.array([s[k][:3] for s in stars if len(s) > k])
         if not p.size:
             continue
-        whole = np.mean((p[:, 0] == np.round(p[:, 0])) & (p[:, 1] == np.round(p[:, 1])))
         print(f"s{k + 1}: X median {np.median(p[:, 0]):.1f} (1-99%: {np.percentile(p[:, 0], 1):.1f} to "
               f"{np.percentile(p[:, 0], 99):.1f}), Y median {np.median(p[:, 1]):.1f} (1-99%: "
               f"{np.percentile(p[:, 1], 1):.1f} to {np.percentile(p[:, 1], 99):.1f}), peak S/N median "
-              f"{np.median(p[:, 2]):.0f}; {100 * whole:.0f}% of positions are whole pixels")
+              f"{np.median(p[:, 2]):.0f}, position spread (std) {np.std(p[:, 0]):.3g} px in X, "
+              f"{np.std(p[:, 1]):.3g} px in Y")
 
     idx = a.coadds or [0, n // 2, n - 1]
     plt = style()
@@ -100,6 +106,8 @@ def main(argv):
         vmin, vmax = np.percentile(img[good], [1, 99.5])
         show = np.where(good, img, np.nan)
         im = ax.imshow(show, cmap=cm, vmin=vmin, vmax=vmax)
+        if allowed is not None and 0 < allowed.mean() < 1:
+            ax.contour(allowed.astype(float), levels=[0.5], colors="white", linewidths=0.6)
         for k, s in enumerate(stars[i]):
             ax.plot(s[0], s[1], "o", mfc="none", mec="white" if k == 0 else "cyan", ms=10, mew=1)
         ax.set_title(f"Coadd {i}, File {rows[i]['num']}", fontsize=8)

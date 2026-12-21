@@ -29,6 +29,7 @@ GNOMIC_DEFAULTS: Dict[str, Any] = {
     "target": None,             # e.g. Procyon; None matches any target, "" only files without one
     "ut": None,                 # UT date of the name, e.g. "20261219"; None matches any
     "files": None,              # [first, last] file numbers, inclusive; None = all
+    "file_step": 1,             # take every file_step-th file (a quick survey, e.g. for nods)
     "exclude": [],              # file numbers to leave out
     # calibration
     "dark": "",                 # master dark FITS (detector X/Y, from make_badpix_mask.py); "" = none
@@ -38,12 +39,17 @@ GNOMIC_DEFAULTS: Dict[str, Any] = {
     # coadds
     "coadd": 100,               # consecutive frames per coadd (100 x 12 ms = 1.2 s)
     "coadd_min_frac": 0.5,      # a file's last, shorter coadd is kept if it has this share of ``coadd``
+    "coadds_per_file": None,    # at most this many coadds per file, from its start (None = all)
     # stars and nods
     "n_stars": 2,               # star images per coadd (2 = both LBT apertures, side by side)
     "star_hp_sigma": 20.0,      # Gaussian sigma of the high-pass for star finding, pixels
     "star_smooth_sigma": 2.0,   # Gaussian sigma of the smoothing for star finding, pixels
     "star_min_sep": 30.0,       # least separation of two star images, pixels
     "star_snr_min": 10.0,       # least peak S/N of a star image
+    "field_frac": 0.5,          # lit field: block medians above this share of the 5th-95th percentile range
+    "field_margin": 40.0,       # stars are not searched within this many pixels of the lit field's edge
+    "star_guess": None,         # optional [[x, y], ...] detector positions to search around (D, this frame)
+    "star_search_r": 80.0,      # radius around each guess, pixels
     "nod_tol": 15.0,            # star positions within this many pixels belong to one nod position
     "nod_min_coadds": 3,        # a nod position needs this many coadds; others are strays (dropped)
     # background

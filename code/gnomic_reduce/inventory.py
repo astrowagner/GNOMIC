@@ -183,13 +183,15 @@ def select_files(st: Dict) -> List[str]:
     Parameters
     ----------
     st : dict
-        Settings ``data_root``, ``folder``, ``kind``, ``target``, ``ut``, ``files``, ``exclude``.
+        Settings ``data_root``, ``folder``, ``kind``, ``target``, ``ut``, ``files``, ``exclude``
+        and ``file_step``.
 
     Returns
     -------
     paths : list of str
-        Matching files of the folder (not its subfolders), by file number. When a number is
-        present both as ``.fits`` and ``.fits.gz``, the ``.fits`` is used.
+        Matching files of the folder (not its subfolders), by file number, every
+        ``file_step``-th of them. When a number is present both as ``.fits`` and ``.fits.gz``,
+        the ``.fits`` is used.
     """
     folder = os.path.join(st["data_root"], st["folder"])
     lo, hi = (st["files"] or [None, None])
@@ -211,7 +213,7 @@ def select_files(st: Dict) -> List[str]:
         key = (num, m.group("stamp") or "")
         if key not in found or n.endswith(".fits"):
             found[key] = os.path.join(folder, n)
-    return [found[k] for k in sorted(found)]
+    return [found[k] for k in sorted(found)][::max(1, int(st.get("file_step") or 1))]
 
 
 def build(st: Dict, log=print) -> List[FileInfo]:

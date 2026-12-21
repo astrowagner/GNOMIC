@@ -29,7 +29,8 @@ def plan(files: Sequence[FileInfo], st: Dict) -> List[Dict]:
     files : sequence of FileInfo
         The dataset's files, in time order.
     st : dict
-        Settings ``coadd`` and ``coadd_min_frac``.
+        Settings ``coadd``, ``coadd_min_frac`` and ``coadds_per_file`` (at most this many coadds
+        from each file's start; None = all).
 
     Returns
     -------
@@ -45,6 +46,8 @@ def plan(files: Sequence[FileInfo], st: Dict) -> List[Dict]:
     t0 = files[0].t_obs
     for k, f in enumerate(files):
         starts = list(range(0, f.nframes, c))
+        if st.get("coadds_per_file"):
+            starts = starts[:int(st["coadds_per_file"])]
         for i0 in starts:
             n = min(c, f.nframes - i0)
             if n < c and n < st["coadd_min_frac"] * c and len(starts) > 1:

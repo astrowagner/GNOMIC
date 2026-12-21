@@ -156,7 +156,8 @@ def write(path: str, frames: np.ndarray, cards: Dict, gz: bool = False) -> None:
 def make_night(root: str, seed: int = 1, n_files: int = 24, n_frames: int = 20, nod_every: int = 4,
                x0: int = 700, y0: int = 800, nx: int = 600, ny: int = 400, fwhm: float = 8.0,
                companion=(45.0, 30.0, 0.02), ra_h: float = 7.0, dec_d: float = 30.0,
-               t_start=dt.datetime(2026, 12, 19, 6, 30, 0), cadence_s: float = 180.0) -> Dict:
+               t_start=dt.datetime(2026, 12, 19, 6, 30, 0), cadence_s: float = 180.0,
+               field_stop: bool = True) -> Dict:
     """Write the synthetic night.
 
     Parameters
@@ -180,6 +181,9 @@ def make_night(root: str, seed: int = 1, n_files: int = 24, n_frames: int = 20, 
         DATE-OBS of the first file, UTC.
     cadence_s : float, default 180
         Seconds between files.
+    field_stop : bool, default True
+        Light only a disk of radius 235 px at the subframe's center, with a sharp edge, and
+        8% of the background outside it, as the field stop does on sky (UT 2026-12-19).
 
     Returns
     -------
@@ -229,6 +233,7 @@ def make_night(root: str, seed: int = 1, n_files: int = 24, n_frames: int = 20, 
     amp = 6000.0
     # readout quadrant of each subframe pixel (D quadrants: X<1024/>=1024, Y<1024/>=1024)
     gx, gy = xx + x0, yy + y0
+    lit = (xx - nx / 2.0) ** 2 + (yy - ny / 2.0) ** 2 <= 235.0 ** 2
     for k in range(n_files):
         t = t_start + dt.timedelta(seconds=k * cadence_s)
         te = t + dt.timedelta(seconds=n_frames * per_s)
@@ -238,6 +243,8 @@ def make_night(root: str, seed: int = 1, n_files: int = 24, n_frames: int = 20, 
         frames = []
         bg_level = 3000.0 + 40.0 * k
         bg = bg_level + 300.0 * (xx / nx) + 150.0 * np.sin(yy / 60.0) + 80.0 * np.sin(k / 3.0) * (yy / ny)
+        if field_stop:   # lit field with a sharp edge (a field stop), as on sky: dim outside
+            bg = np.where(lit, bg, 0.08 * bg)
         for i in range(n_frames):
             ti = t + dt.timedelta(seconds=(i + 0.5) * per_s)
             pa = parangle(ti, ra_h, dec_d) if i in (0, n_frames - 1) else p0 + (p1 - p0) * (i + 0.5) / n_frames
@@ -259,5 +266,5 @@ def make_night(root: str, seed: int = 1, n_files: int = 24, n_frames: int = 20, 
                  "ROFFSETX": 0.0, "ROFFSETY": 0.0 if nodk == 0 else 1.2}
         write(os.path.join(root, "NIGHT", f"GNOMIC_SCIENCE_Synth_UT20261219_{k + 1:05d}.fits"),
               np.stack(frames), cards, gz=(k % 5 == 3))
-    return {"pa": pas, "pos": pos, "kinds": kinds, "companion": companion, "sub": (x0, y0, nx, ny),
+    return {"pa": pas, "pos": pos, "kinds": kinds, "companion": companion, "sub": (x0, y0, nx, ny), "lit": lit,
             "fwhm": fwhm, "ra_h": ra_h, "dec_d": dec_d}

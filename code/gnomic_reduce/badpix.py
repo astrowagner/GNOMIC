@@ -14,6 +14,7 @@ Bit   Name           Rule (my defaults; each threshold is a parameter)
 16    NOISY          temporal noise above the quadrant's median + ``nsig`` (5) robust sigma
 32    LOW_RESP       sky response below ``low_resp`` (0.5) of its 64 x 64 px neighborhood
 64    HIGH_RESP      sky response above ``high_resp`` (1.5) of its neighborhood
+                     (both judged only in the lit field, see ``lit_field``)
 128   UNSTABLE       early minus late dark beyond ``nsig`` robust sigma of the quadrant
 ====  =============  ==================================================================
 
@@ -79,12 +80,51 @@ def block_median(img: np.ndarray, good: np.ndarray, size: int = 64) -> np.ndarra
     return np.repeat(np.repeat(m, size, axis=0), size, axis=1)
 
 
+def lit_field(signal: np.ndarray, judged: np.ndarray, frac: float = 0.5, margin: float = 32.0,
+              sat_mask: Optional[np.ndarray] = None) -> np.ndarray:
+    """Pixels where the sky lights the detector well enough to judge their response.
+
+    Parameters
+    ----------
+    signal : ndarray, shape (ny, nx)
+        Sky minus dark, ADU.
+    judged : ndarray of bool, shape (ny, nx)
+        Pixels that may be judged (no LOW_CLIP, HIGH_CLIP, HIGH_DARK).
+    frac : float, default 0.5
+        A pixel's 64 x 64 px block median must reach this share of the median over judged
+        pixels whose signal is above zero.
+    margin : float, default 32
+        Pixels closer than this to an unlit block (or to the frame's edge) are left out, so
+        that a field stop's edge, vignetting and the dark region outside it are never judged.
+    sat_mask : ndarray of bool, optional
+        Pixels whose sky is at or above saturation; left out.
+
+    Returns
+    -------
+    lit : ndarray of bool, shape (ny, nx)
+        Pixels whose response may be judged.
+    """
+    from scipy import ndimage
+    pos = judged & np.isfinite(signal) & (signal > 0)
+    if not pos.any():
+        return np.zeros(signal.shape, bool)
+    level = float(np.median(signal[pos]))
+    blk = block_median(signal, judged & np.isfinite(signal))
+    lit = np.isfinite(blk) & (blk >= frac * level)
+    dist = ndimage.distance_transform_edt(np.pad(lit, 1))[1:-1, 1:-1]
+    lit = dist > margin
+    if sat_mask is not None:
+        lit &= ~sat_mask
+    return lit
+
+
 def make_mask(dark: np.ndarray, noise: np.ndarray, early: Optional[np.ndarray] = None,
               late: Optional[np.ndarray] = None, long_dark: Optional[np.ndarray] = None,
               t_short: float = 0.0, t_long: float = 0.0, sky: Optional[np.ndarray] = None,
               low_clip_adu: float = 0.5, high_clip_adu: float = 16382.5, high_dark_adu: float = 8000.0,
               hot_rate: float = 3e4, nsig: float = 5.0, low_resp: float = 0.5,
-              high_resp: float = 1.5) -> Dict:
+              high_resp: float = 1.5, lit_frac: float = 0.5, lit_margin: float = 32.0,
+              sky_sat_adu: float = 11000.0) -> Dict:
     """Make the bit mask.
 
     Parameters
@@ -107,13 +147,18 @@ def make_mask(dark: np.ndarray, noise: np.ndarray, early: Optional[np.ndarray] =
         star out.
     low_clip_adu, high_clip_adu, high_dark_adu, hot_rate, nsig, low_resp, high_resp : float
         Thresholds (see the module table).
+    lit_frac, lit_margin : float, default 0.5 and 32
+        Where the response is judged (``lit_field``).
+    sky_sat_adu : float, default 11000
+        Sky values at or above this (raw) are saturated and not judged.
 
     Returns
     -------
     out : dict
         ``bits`` (uint16, shape (2048, 2048)), ``thresholds`` (dict of what was used, by flag,
         including each quadrant's NOISY and UNSTABLE cut), ``skipped`` (flags not made and why),
-        ``response`` (the sky response, or None) and ``rate`` (the dark rate, or None).
+        ``response`` (the sky response, or None), ``rate`` (the dark rate, or None) and
+        ``lit`` (where the response was judged, or None).
     """
     bits = np.zeros(dark.shape, np.uint16)
     q = quadrant_map()
@@ -157,22 +202,27 @@ def make_mask(dark: np.ndarray, noise: np.ndarray, early: Optional[np.ndarray] =
         skipped["UNSTABLE"] = "early and late darks not given"
 
     response = None
+    lit = None
     if sky is not None:
         signal = sky - dark
         good = judged & np.isfinite(signal) & ((bits & BITS["HOT"]) == 0)
-        local = block_median(signal, good)
+        lit = lit_field(signal, good, lit_frac, lit_margin, sat_mask=sky >= sky_sat_adu)
+        local = block_median(signal, good & lit)
         with np.errstate(invalid="ignore", divide="ignore"):
             response = signal / local
-        sel = judged & np.isfinite(response)
+        sel = judged & lit & np.isfinite(response)
         bits[sel & (response < low_resp)] |= BITS["LOW_RESP"]
         bits[sel & (response > high_resp)] |= BITS["HIGH_RESP"]
-        thr.update(LOW_RESP=low_resp, HIGH_RESP=high_resp)
+        thr.update(LOW_RESP=low_resp, HIGH_RESP=high_resp,
+                   RESP_FIELD={"lit_frac": lit_frac, "margin_px": lit_margin, "sky_sat_adu": sky_sat_adu,
+                               "pct_judged": round(100.0 * float(lit.mean()), 3)})
     else:
         skipped["LOW_RESP"] = skipped["HIGH_RESP"] = "no sky files given"
 
     low = (bits & BITS["LOW_CLIP"]) != 0          # LOW_CLIP carries no other flag (cold-test rule)
     bits[low] = BITS["LOW_CLIP"]
-    return {"bits": bits, "thresholds": thr, "skipped": skipped, "response": response, "rate": rate}
+    return {"bits": bits, "thresholds": thr, "skipped": skipped, "response": response, "rate": rate,
+            "lit": lit}
 
 
 def counts(bits: np.ndarray) -> list:
