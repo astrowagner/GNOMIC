@@ -35,7 +35,7 @@ summary.md
 quicklook/<seq id>.png  [unless --no-quicklook]
     Frame 0 of a sequence's first file, and that frame minus frame 0 of its middle file, both in
     detector orientation (X to the right, Y up).
-logs_text.md, logs_files.csv  [when the logs folder exists]
+logs_text.md, logs_files.csv  [when a logs folder is given: --logs, or GNOMIC_LOGS_DIR]
     The text of every readable log file (txt, md, log, csv, tsv, json, docx, xlsx, rtf) and a
     list of all files in the logs folder.
 run.json
@@ -62,8 +62,7 @@ from astropy.io import fits
 
 BLOCK = 2880
 DEFAULT_ROOT = "/Volumes/RAID64TB/GNOMIC/data"
-DEFAULT_LOGS = ("/Users/kevinwagner/Library/CloudStorage/Dropbox/Astrophysics/Research/"
-                "GNOMIC/test logs")
+DEFAULT_LOGS = os.environ.get("GNOMIC_LOGS_DIR", "")   # observing logs folder; none read when empty
 
 #: GNOMIC file names: GNOMIC_[KIND_][TARGET_]UT<yyyymmdd>_<number>[_<yyyymmdd>_<hhmmss>].fits[.gz]
 #: (the trailing date and time are in the dark files of UT 2026-12-18, whose numbers restart)
@@ -1081,7 +1080,7 @@ def main(argv: List[str]) -> int:
             if k % 10 == 0 or k == len(seqs):
                 print(f"  quick looks {k}/{len(seqs)}", flush=True)
 
-    logs_info = f"`{a.logs}` not found"
+    logs_info = f"`{a.logs}` not found" if a.logs else "no logs folder given (--logs or GNOMIC_LOGS_DIR)"
     if a.logs and os.path.isdir(a.logs):
         lrows, parts = [], [f"# Observing Logs\n\nFrom `{a.logs}`.\n"]
         for d, _, names in os.walk(a.logs):

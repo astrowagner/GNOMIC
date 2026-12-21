@@ -14,7 +14,7 @@ from typing import Any, Dict, Optional
 from reduce_nomic.config import DEFAULTS as RN_DEFAULTS
 from reduce_nomic.config import PORT_DEFAULTS as RN_PORT_DEFAULTS
 
-#: Most worker processes any stage starts (Kevin's Mac Pro, 2026-12-20).
+#: Most worker processes any stage starts.
 MAX_WORKERS = 24
 
 #: GNOMIC settings and the reduce_nomic settings whose GNOMIC values differ.

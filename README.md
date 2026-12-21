@@ -4,7 +4,7 @@ Data assessment and reduction code for GNOMIC, the upgraded LBTI/NOMIC 10 µm ca
 
 ## Data Layout
 
-- **Raw data:** `/Volumes/RAID64TB/GNOMIC/data` on the Mac, copied from lbti-gnomic by `sync-gnomic-data`. Files are named `GNOMIC_[KIND_][TARGET_]UT<yyyymmdd>_<number>.fits[.gz]`.
+- **Raw data:** `/Volumes/RAID64TB/GNOMIC/data` on the Mac, copied from the GNOMIC control computer. Files are named `GNOMIC_[KIND_][TARGET_]UT<yyyymmdd>_<number>.fits[.gz]`.
 - **Full frames** are stored as read, 1024 × 4096 per frame: Q1|Q2 then Q5|Q6.
 - **Subframe files** (gamma v0.5.6 and later; `GSAVE = 'SUBFRAME'`) hold a 1500 × 1500 region of the detector picture.
 - **Detector picture:** D[Y, X] = A[2047 − X, 2047 − Y], with X to the right and Y up. A is the cold-test array: rows 0–1023 are Q1|Q2 as read, rows 1024–2047 are Q5|Q6 flipped up-down.
@@ -24,7 +24,7 @@ Data assessment and reduction code for GNOMIC, the upgraded LBTI/NOMIC 10 µm ca
 ### Assess the Data
 
 ```
-python3 code/assess_gnomic_data.py                       # defaults: RAID64TB/GNOMIC/data and the Dropbox test logs
+python3 code/assess_gnomic_data.py --logs "$GNOMIC_LOGS_DIR"   # data root default: /Volumes/RAID64TB/GNOMIC/data; logs folder optional
 python3 code/assess_gnomic_data.py --workers 8 --no-quicklook
 ```
 
@@ -52,7 +52,7 @@ A reduction without chopping, modeled on [`reduce_nomic`](https://github.com/ast
 
 Stages and outputs are documented in `code/gnomic_reduce/pipeline.py`.
 
-### Install (Mac Pro)
+### Install
 
 ```
 git clone https://github.com/astrowagner/GNOMIC ~/code/GNOMIC

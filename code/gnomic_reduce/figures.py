@@ -1,6 +1,6 @@
 """Plain-matplotlib figure style for the reduction's check figures.
 
-Kevin's rules: Inferno or Viridis color maps, full boxes, capitalized titles and axis titles,
+House style: Inferno or Viridis color maps, full boxes, capitalized titles and axis titles,
 American English. Sizes: a page width of 7.2 in, with text at 9, 8 and 7 pt (titles and axis
 labels, legends and annotations, tick labels), so that the smallest text is 7 pt in print.
 """
