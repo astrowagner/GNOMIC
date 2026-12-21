@@ -67,6 +67,7 @@ def main(argv):
     rows = json.load(open(need[1]))
     ss = json.load(open(need[2]))
     st = json.load(open(os.path.join(a.reduction, sorted(f for f in os.listdir(a.reduction) if f.startswith("settings_"))[-1])))
+    names = list(st.get("sides") or ["s1", "s2"]) + ["s3", "s4"]
     f0 = files[0]
     n = len(rows)
     shape = (n, 2048, 2048) if f0["full"] else (n, f0["ny"], f0["nx"])
@@ -81,6 +82,9 @@ def main(argv):
         print(f"  any flag         : {100 * (bits != 0).mean():6.2f}%")
 
     allowed = None
+    if os.path.exists(os.path.join(work, "aperture_split.json")):
+        sp = json.load(open(os.path.join(work, "aperture_split.json")))
+        print(f"apertures: SX below detector Y {sp['split_y']:.1f}, DX above ({sp['how']})")
     if os.path.exists(os.path.join(work, "allowed.npy")):
         allowed = np.load(os.path.join(work, "allowed.npy"))
         print(f"search region: {100 * allowed.mean():.1f}% of the frame")
@@ -89,7 +93,7 @@ def main(argv):
         p = np.array([s[k][:3] for s in stars if len(s) > k])
         if not p.size:
             continue
-        print(f"s{k + 1}: X median {np.median(p[:, 0]):.1f} (1-99%: {np.percentile(p[:, 0], 1):.1f} to "
+        print(f"{names[k]}: X median {np.median(p[:, 0]):.1f} (1-99%: {np.percentile(p[:, 0], 1):.1f} to "
               f"{np.percentile(p[:, 0], 99):.1f}), Y median {np.median(p[:, 1]):.1f} (1-99%: "
               f"{np.percentile(p[:, 1], 1):.1f} to {np.percentile(p[:, 1], 99):.1f}), peak S/N median "
               f"{np.median(p[:, 2]):.0f}, position spread (std) {np.std(p[:, 0]):.3g} px in X, "
@@ -129,13 +133,13 @@ def main(argv):
         im = ax.imshow(cut, cmap=cm, vmin=np.percentile(v, 1), vmax=np.percentile(v, 99.9),
                        extent=(x - h - 0.5, x + h + 0.5, y - h - 0.5, y + h + 0.5))
         fig.colorbar(im, ax=ax, shrink=0.6, label="ADU")
-        ax.set_title(f"S{k + 1}, Coadd {i0}", fontsize=8)
+        ax.set_title(f"{names[k]}, Coadd {i0}", fontsize=8)
         ax.set_xlabel("Detector X (px)")
         ax.set_ylabel("Detector Y (px)")
     ax = axs[1, 2]
     t = np.array([r["t_mid_s"] for r in rows]) / 60.0
     vc = plt.get_cmap("viridis")
-    for k, (mk, lab) in enumerate((("o", "S1"), ("s", "S2"))):
+    for k, (mk, lab) in enumerate(zip(("o", "s"), names)):
         sel = [j for j, s in enumerate(stars) if len(s) > k]
         if not sel:
             continue

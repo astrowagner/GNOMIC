@@ -256,7 +256,9 @@ def run(st: Dict, resume: bool = False, stop_after: Optional[str] = None) -> Dic
     log(f"stars: {nstar}/{len(rows)} coadds with {st['n_stars']} star images; {len(table)} nod positions; "
         f"{sum(1 for x in nod if x < 0)} coadds without a position")
     for t in table:
-        log(f"  nod {t['nod']}: {t['n_coadds']} coadds, s1 at {t['s1']}" + (f", s2 at {t['s2']}" if "s2" in t else "")
+        nm = st["sides"]
+        log(f"  nod {t['nod']}: {t['n_coadds']} coadds, {nm[0]} at {t['s1']}"
+            + (f", {nm[1]} at {t['s2']}" if "s2" in t and len(nm) > 1 else "")
             + f", offsets {t['offsets']} ({100 * t['offsets_agree']:.0f}% agree)")
     if st["bg_mode"] == "nod" and len(table) < 2:
         log("stars: fewer than 2 nod positions: set bg_mode=spatial (--set bg_mode=spatial) and --resume")

@@ -41,7 +41,7 @@ GNOMIC_DEFAULTS: Dict[str, Any] = {
     "coadd_min_frac": 0.5,      # a file's last, shorter coadd is kept if it has this share of ``coadd``
     "coadds_per_file": None,    # at most this many coadds per file, from its start (None = all)
     # stars and nods
-    "n_stars": 2,               # star images per coadd (2 = both LBT apertures, side by side)
+    "n_stars": 2,               # star images per coadd (2 = both LBT apertures: SX below DX in detector Y)
     "star_hp_sigma": 20.0,      # Gaussian sigma of the high-pass for star finding, pixels
     "star_smooth_sigma": 2.0,   # Gaussian sigma of the smoothing for star finding, pixels
     "star_min_sep": 30.0,       # least separation of two star images, pixels
@@ -52,6 +52,7 @@ GNOMIC_DEFAULTS: Dict[str, Any] = {
     "star_search_r": 80.0,      # radius around each guess, pixels
     "star_bg_n": 50,            # coadds, drawn at random over the sequence, whose median is subtracted before star finding (0 = none)
     "star_bg_seed": 1,          # seed of that draw
+    "aperture_split_y": None,   # detector Y between SX (below) and DX (above); None = found from the data
     "nod_tol": 15.0,            # star positions within this many pixels belong to one nod position
     "nod_min_coadds": 3,        # a nod position needs this many coadds; others are strays (dropped)
     # background
@@ -68,7 +69,7 @@ GNOMIC_DEFAULTS: Dict[str, Any] = {
     "ra_hours": None,           # target RA in hours (ICRS), for computed angles
     "dec_deg": None,            # target Dec in degrees
     # cut and the reduce_nomic stages
-    "sides": None,              # aperture names, default s1, s2 (s1 = smaller detector X)
+    "sides": None,              # aperture names in product files; default SX, DX for 2 stars, else s1, s2, ...
     "radius": 200,              # half size of the cut, pixels
     "fwhm_px": None,            # PSF FWHM for the align reference, pixels; None = measured
     "chunk": 200,               # coadds per chunk (each chunk is aligned and centered on its own median)
@@ -118,7 +119,8 @@ def load_settings(dataset_json: Optional[str] = None, overrides: Optional[Dict[s
             raise KeyError(f"unknown setting(s) in {where}: {', '.join(bad)}")
         st.update(d)
     st["workers"] = max(1, min(int(st["workers"]), MAX_WORKERS))
-    st["sides"] = list(st["sides"] or [f"s{i + 1}" for i in range(int(st["n_stars"]))])
+    st["sides"] = list(st["sides"] or (["SX", "DX"] if int(st["n_stars"]) == 2
+                                       else [f"s{i + 1}" for i in range(int(st["n_stars"]))]))
     return st
 
 

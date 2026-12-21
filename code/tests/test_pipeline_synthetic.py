@@ -219,6 +219,23 @@ def main():
           f"(off by {min(err_plain):.0f}-{max(err_plain):.0f} px); minus the median of 20 random coadds the drifting "
           f"star is found within {max(err_bg):.2f} px")
 
+    # apertures by detector Y (SX below DX), whatever their X order; nod positions per aperture
+    from gnomic_reduce.stars import aperture_split, find_apertures, nod_positions
+    assert abs(aperture_split([580, 575, 1177, 1173, 590, 1180, 849], 60) - 878) < 15
+    assert np.isnan(aperture_split([580, 590, 600, 585], 60))
+    two = np.full((900, 600), 1000.0) + rng.normal(0, 20, (900, 600))
+    two += synthetic.gauss(900, 600, 320.0, 200.0, 8.0, 3000.0) + synthetic.gauss(900, 600, 300.0, 700.0, 8.0, 3000.0)
+    fa = find_apertures(two, dict(st0, n_stars=2), np.ones(two.shape, bool), 450.0)
+    assert len(fa) == 2 and abs(fa[0][1] - 200) < 1 and abs(fa[1][1] - 700) < 1, fa
+    A, B = [(800.0, 580.0, 50, 1), (820.0, 1175.0, 50, 1)], [(1240.0, 578.0, 50, 1), (1262.0, 1177.0, 50, 1)]
+    mixed = [B[0], A[1]]                                    # SX at B, DX still at A
+    seq_st = [A] * 5 + [B] * 5 + [mixed] * 4 + [A] * 5
+    lab, tab = nod_positions(seq_st, [{"t_mid_s": float(k), "offsets": {}} for k in range(19)],
+                             {"n_stars": 2, "nod_tol": 15.0, "nod_min_coadds": 3})
+    assert lab == [0] * 5 + [1] * 5 + [2] * 4 + [0] * 5, lab
+    print("ok  apertures: SX below DX by detector Y (split found at the gap); the sides nodding at "
+          "different times make a nod position of their own")
+
     t_start = dt.datetime(2026, 12, 19, 6, 30, 0)
     from astropy import units as u
     from astropy.time import Time
@@ -280,7 +297,7 @@ def main():
     print(f"ok  angles: header (astropy apparent LST) minus computed (reduce_nomic) max |{chk['max_abs']:.4f}| deg")
 
     r = 128
-    for side in ("s1", "s2"):
+    for side in ("SX", "DX"):
         pre = os.path.join(out, f"Synth_UT20261219_{side}")
         cube = fits.getdata(pre + "_cube1_align_cen_bin.fits").astype(float)
         ang = fits.getdata(pre + "_angles1_bin.fits").astype(float)
@@ -310,7 +327,7 @@ def main():
         assert snr > 5 and abs(snr_bad) < snr / 10, (snr, snr_bad)
     print("ok  products: PSFs centered within 0.05 px; binned angles exact; companion recovered (S/N > 5), lost with wrong-sign angles")
     assert os.path.exists(os.path.join(out, "Synth_UT20261219_check.png"))
-    assert os.path.exists(os.path.join(out, "Synth_UT20261219_s1_frametags1_bin.csv"))
+    assert os.path.exists(os.path.join(out, "Synth_UT20261219_SX_frametags1_bin.csv"))
     assert tree_md5(data) == before
     print("ok  data folder unchanged (MD5 of every file)")
     from gnomic_reduce import coadd as _coadd, inventory as _inv

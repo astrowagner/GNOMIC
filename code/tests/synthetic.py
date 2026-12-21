@@ -7,7 +7,7 @@ Makes, in a data root:
   HIGH_DARK (stuck at 8000-15000 ADU), HOT (high dark current), NOISY and drifting (UNSTABLE)
   pixels, and ordinary pixels near 2500 ADU.
 - ``NIGHT/``: subframe science files (stored in detector X/Y with GSUB cards, as gamma v0.5.6
-  writes them) with two star images (the two apertures) side by side, a nod between two
+  writes them) with two star images (the two apertures, SX below DX), a nod between two
   positions every ``nod_every`` files, a smooth thermal background that drifts in time, random
   offsets per readout row (a detector X column per quadrant), the same bad pixels, and a
   companion at a fixed sky position angle that rotates on the detector with the parallactic
@@ -227,7 +227,8 @@ def make_night(root: str, seed: int = 1, n_files: int = 24, n_frames: int = 20, 
     sub = (slice(y0, y0 + ny), slice(x0, x0 + nx))
     dsub, ssub = dark[sub], sig[sub]
     yy, xx = np.mgrid[0:ny, 0:nx]
-    pos = {0: [(150.0, 130.0), (450.0, 130.0)], 1: [(150.0, 270.0), (450.0, 270.0)]}
+    # SX below DX (as GNOMIC's cold stops place them), nodded in X; in nod 0 DX has the smaller X
+    pos = {0: [(245.0, 120.0), (230.0, 290.0)], 1: [(380.0, 115.0), (395.0, 285.0)]}
     sep, pa_sky, contrast = companion
     pas = []
     amp = 6000.0

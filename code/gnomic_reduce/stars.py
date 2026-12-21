@@ -12,12 +12,18 @@ nor spread. The search is limited to the lit field (``allowed_region``): the fie
 edge is the strongest high-pass feature in a frame, so pixels within ``field_margin`` of an unlit
 region or of the frame's edge are never searched, and with ``star_guess`` only disks of
 ``star_search_r`` around the given positions are. The brightest peaks at least ``star_min_sep`` apart, up to ``n_stars``, whose peak
-is at least ``star_snr_min`` times the smoothed image's robust noise, are the star images. They
-are ordered by detector X, so with both LBT apertures side by side s1 is the image at smaller X
-in every coadd, whatever the nod.
+is at least ``star_snr_min`` times the smoothed image's robust noise, are the star images.
 
-Nod positions: coadds whose s1 lies within ``nod_tol`` pixels of a running cluster center
-belong to that position. Positions with fewer than ``nod_min_coadds`` coadds are strays and
+Apertures: GNOMIC's cold field stops put SX below DX on the detector (smaller detector Y), so
+with ``n_stars`` = 2 the frame is split at ``aperture_split_y`` and each half is searched for one
+image: s1 = SX (below the split), s2 = DX (above it). By default the split is found from the data:
+the midpoint of the two groups (two-means) of the Y positions of the two brightest images in up to
+24 coadds spread over the sequence. A coadd missing either image has none. With another
+``n_stars`` the images are ordered by detector X.
+
+Nod positions: coadds whose star images all lie within ``nod_tol`` pixels of a running cluster
+center (each image of its own aperture's) belong to that position, so the two sides nodding at
+different times make positions of their own. Positions with fewer than ``nod_min_coadds`` coadds are strays and
 are left out. Where the headers carry telescope offsets, each position's most common rounded
 offset is reported with the share of its coadds that agree.
 """
@@ -177,21 +183,85 @@ def find_stars(img: np.ndarray, st: Dict, allowed: np.ndarray = None) -> List[Tu
     return sorted(out, key=lambda t: t[0])
 
 
+def find_apertures(img: np.ndarray, st: Dict, allowed: np.ndarray, split_y: float) -> List[Tuple[float, float, float, float]]:
+    """Find one star image below and one above a detector Y (SX, then DX).
+
+    Parameters
+    ----------
+    img : ndarray, shape (ny, nx)
+        Coadd in D (after any background subtraction), NaN at bad pixels.
+    st : dict
+        Settings of ``find_stars``.
+    allowed : ndarray of bool, shape (ny, nx)
+        Search region (``allowed_region``).
+    split_y : float
+        Detector Y, in the coadd's pixels, between the two apertures.
+
+    Returns
+    -------
+    stars : list of (x, y, snr, peak)
+        ``[SX, DX]`` as ``find_stars`` gives them, or an empty list when either is missing.
+    """
+    yy = np.arange(img.shape[0])[:, None]
+    one = dict(st, n_stars=1)
+    out = []
+    for half in (yy < split_y, yy >= split_y):
+        f = find_stars(img, one, allowed & half)
+        if not f:
+            return []
+        out.append(f[0])
+    return out
+
+
+def aperture_split(ys: Sequence[float], min_gap: float) -> float:
+    """Detector Y between two groups of star-image Y positions.
+
+    Parameters
+    ----------
+    ys : sequence of float
+        Y positions of star images, pixels.
+    min_gap : float
+        Least distance between the two groups' centers, pixels.
+
+    Returns
+    -------
+    split : float
+        Midpoint of the two group centers (two-means, started at the 10th and 90th
+        percentiles); NaN when there are fewer than 4 positions or the groups are closer than
+        ``min_gap``.
+    """
+    y = np.asarray(ys, float)
+    y = y[np.isfinite(y)]
+    if y.size < 4:
+        return float("nan")
+    lo, hi = np.percentile(y, [10, 90])
+    for _ in range(50):
+        mid = 0.5 * (lo + hi)
+        a, b = y[y < mid], y[y >= mid]
+        if not a.size or not b.size:
+            return float("nan")
+        nlo, nhi = float(np.median(a)), float(np.median(b))
+        if nlo == lo and nhi == hi:
+            break
+        lo, hi = nlo, nhi
+    return 0.5 * (lo + hi) if hi - lo >= min_gap else float("nan")
+
+
 def _stars_task(args) -> List[Tuple[int, List]]:
     """Find the stars in a block of coadds (worker).
 
     Parameters
     ----------
     args : tuple
-        ``(idxs, stack_path, shape, bad_path, allowed_path, bg_path, st)``; ``bg_path`` is
-        "" for no background subtraction.
+        ``(idxs, stack_path, shape, bad_path, allowed_path, bg_path, split_y, st)``;
+        ``bg_path`` is "" for no background subtraction, ``split_y`` None for no aperture split.
 
     Returns
     -------
     res : list of (int, list)
         Coadd index and its ``find_stars`` result.
     """
-    idxs, stack_path, shape, bad_path, allowed_path, bg_path, st = args
+    idxs, stack_path, shape, bad_path, allowed_path, bg_path, split_y, st = args
     mm = np.memmap(stack_path, np.float32, "r", shape=tuple(shape))
     bad = np.load(bad_path) if bad_path else None
     allowed = np.load(allowed_path)
@@ -203,7 +273,10 @@ def _stars_task(args) -> List[Tuple[int, List]]:
             img[bad] = np.nan
         if bg is not None:
             img = sub_background(img, bg, allowed)
-        res.append((int(i), find_stars(img, st, allowed)))
+        if split_y is None:
+            res.append((int(i), find_stars(img, st, allowed)))
+        else:
+            res.append((int(i), find_apertures(img, st, allowed, split_y)))
     return res
 
 
@@ -219,8 +292,8 @@ def run(stack_path: str, shape: Tuple[int, int, int], bad_path: str, st: Dict, l
     bad_path : str
         Boolean bad-pixel map (``.npy``), or "".
     st : dict
-        Settings (``find_stars``, ``allowed_region``), ``star_bg_n``, ``star_bg_seed`` and
-        ``workers``.
+        Settings (``find_stars``, ``allowed_region``), ``star_bg_n``, ``star_bg_seed``,
+        ``aperture_split_y`` and ``workers``.
     log : callable, default print
         Progress output.
 
@@ -228,7 +301,8 @@ def run(stack_path: str, shape: Tuple[int, int, int], bad_path: str, st: Dict, l
     -------
     stars : list of list
         Per coadd, its ``find_stars`` result. ``allowed.npy`` (the search region) and, with
-        ``star_bg_n`` > 0, ``star_bg.npy`` (the subtracted median) are written beside the stack.
+        ``star_bg_n`` > 0, ``star_bg.npy`` (the subtracted median) are written beside the stack,
+        and with ``n_stars`` = 2 ``aperture_split.json`` (the split's Y and how it was set).
     """
     import os
     import warnings
@@ -269,13 +343,38 @@ def run(stack_path: str, shape: Tuple[int, int, int], bad_path: str, st: Dict, l
         log(f"  stars: subtracting the median of {nbg} coadds drawn at random from {n}")
     else:
         log("  stars: no background subtraction (star_bg_n < 3 or too few coadds)")
+    split_y = None
+    if int(st["n_stars"]) == 2:
+        how = "set"
+        split_y = st.get("aperture_split_y")
+        if split_y is None:
+            bgm = np.load(bg_path) if bg_path else None
+            ys = []
+            for i in np.unique(np.linspace(0, n - 1, min(n, 24)).astype(int)):
+                f = np.array(mm[i], dtype=np.float32)
+                if bad is not None:
+                    f[bad] = np.nan
+                if bgm is not None:
+                    f = sub_background(f, bgm, allowed)
+                ys += [p[1] for p in find_stars(f, st, allowed)]
+            split_y = aperture_split(ys, 2 * float(st["star_min_sep"]))
+            how = f"from {len(ys)} images in {min(n, 24)} coadds"
+        if not np.isfinite(split_y):
+            del mm
+            raise RuntimeError("stars: the star images do not fall in two groups in detector Y, so SX and DX "
+                               "cannot be told apart; give --set aperture_split_y=<Y between them>, "
+                               "or --set n_stars=1")
+        split_y = float(split_y)
+        with open(os.path.join(os.path.dirname(stack_path), "aperture_split.json"), "w") as fh:
+            json.dump({"split_y": split_y, "how": how}, fh)
+        log(f"  stars: SX below detector Y {split_y:.1f}, DX above ({how})")
     del mm
     blocks = [list(range(i, min(i + 16, n))) for i in range(0, n, 16)]
     out: List[List] = [[] for _ in range(n)]
     ctx = mp.get_context("spawn")
     with ProcessPoolExecutor(max_workers=max(1, min(st["workers"], len(blocks))), mp_context=ctx) as ex:
         for j, res in enumerate(ex.map(_stars_task, [(b, stack_path, shape, bad_path or None, allowed_path,
-                                                      bg_path, st)
+                                                      bg_path, split_y, st)
                                                      for b in blocks]), 1):
             for i, s in res:
                 out[i] = s
@@ -285,7 +384,7 @@ def run(stack_path: str, shape: Tuple[int, int, int], bad_path: str, st: Dict, l
 
 
 def nod_positions(stars: Sequence[List], rows: Sequence[Dict], st: Dict) -> Tuple[List[int], List[Dict]]:
-    """Group coadds into nod positions by the position of their first star image.
+    """Group coadds into nod positions by the positions of all their star images.
 
     Parameters
     ----------
@@ -300,10 +399,11 @@ def nod_positions(stars: Sequence[List], rows: Sequence[Dict], st: Dict) -> Tupl
     -------
     nod : list of int
         Per coadd, its nod position (0, 1, ...), or -1 when it is a stray or has fewer than
-        ``n_stars`` star images.
+        ``n_stars`` star images. A coadd joins a position when every one of its images is within
+        ``nod_tol`` of that position's median image of the same aperture.
     table : list of dict
-        Per nod position: ``nod``, ``n_coadds``, ``s1`` (median x, y of s1) and, with two
-        images, ``s2``, ``first_t_s`` and ``last_t_s``, ``offsets`` (the most common rounded
+        Per nod position: ``nod``, ``n_coadds``, ``s1`` (median x, y of s1; SX with the
+        aperture split) and, with two images, ``s2`` (DX), ``first_t_s`` and ``last_t_s``, ``offsets`` (the most common rounded
         offsets as JSON) and ``offsets_agree`` (share of its coadds with those offsets).
     """
     tol = float(st["nod_tol"])
@@ -313,12 +413,13 @@ def nod_positions(stars: Sequence[List], rows: Sequence[Dict], st: Dict) -> Tupl
     for i, s in enumerate(stars):
         if len(s) < int(st["n_stars"]):
             continue
-        p = np.array(s[0][:2])
-        d = [np.hypot(*(p - c)) for c in centers]
+        nst = int(st["n_stars"])
+        p = np.array([q[:2] for q in s[:nst]])
+        d = [float(np.hypot(*(p - c).T).max()) for c in centers]
         if d and min(d) <= tol:
             j = int(np.argmin(d))
             members[j].append(i)
-            centers[j] = np.median(np.array([stars[m][0][:2] for m in members[j]]), axis=0)
+            centers[j] = np.median(np.array([[q[:2] for q in stars[m][:nst]] for m in members[j]]), axis=0)
         else:
             centers.append(p)
             members.append([i])
