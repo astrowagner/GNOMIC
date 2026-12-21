@@ -1,6 +1,12 @@
 """Star images in each coadd, their apertures, and the nod positions.
 
-A coadd is high-passed (minus a Gaussian blur of sigma ``star_hp_sigma``) and smoothed
+Before the search, the median of ``star_bg_n`` coadds drawn at random over the whole sequence is
+subtracted from each coadd, scaled to its sky level in the lit field. What stays put through the
+sequence (the field stop, its edges, fixed patterns) cancels; a star that moves (seeing, drift,
+nods) stays. A star that never moves by more than its width cancels too, and with two nod
+positions of nearly equal weight the median may hold part of the star: set ``star_bg_n`` to 0 for
+the plain search. The difference is then high-passed (minus a Gaussian blur of sigma
+``star_hp_sigma``) and smoothed
 (``star_smooth_sigma``), both by normalized convolution so that bad pixels (NaN) neither count
 nor spread. The search is limited to the lit field (``allowed_region``): the field stop's sharp
 edge is the strongest high-pass feature in a frame, so pixels within ``field_margin`` of an unlit
@@ -91,6 +97,35 @@ def allowed_region(med: np.ndarray, st: Dict) -> np.ndarray:
     return allowed
 
 
+def sub_background(img: np.ndarray, bg: np.ndarray, region: np.ndarray = None) -> np.ndarray:
+    """Subtract a median-of-coadds background, scaled to the coadd's sky level.
+
+    Parameters
+    ----------
+    img : ndarray, shape (ny, nx)
+        Coadd, NaN at bad pixels.
+    bg : ndarray, shape (ny, nx)
+        Median of many coadds (``run``), NaN where unknown.
+    region : ndarray of bool, shape (ny, nx), optional
+        Where the scale is measured (the search region); default everywhere.
+
+    Returns
+    -------
+    diff : ndarray of float32, shape (ny, nx)
+        ``img - a * bg``, with ``a`` the ratio of the medians of ``img`` and ``bg`` over the
+        finite pixels of ``region`` (1 where that is undefined).
+    """
+    ok = np.isfinite(img) & np.isfinite(bg)
+    if region is not None:
+        ok &= region
+    a = 1.0
+    if ok.sum() > 100:
+        mb = float(np.median(bg[ok]))
+        if mb != 0:
+            a = float(np.median(img[ok])) / mb
+    return (img - a * bg).astype(np.float32)
+
+
 def find_stars(img: np.ndarray, st: Dict, allowed: np.ndarray = None) -> List[Tuple[float, float, float, float]]:
     """Find the star images in one coadd.
 
@@ -148,22 +183,26 @@ def _stars_task(args) -> List[Tuple[int, List]]:
     Parameters
     ----------
     args : tuple
-        ``(idxs, stack_path, shape, bad_path, allowed_path, st)``.
+        ``(idxs, stack_path, shape, bad_path, allowed_path, bg_path, st)``; ``bg_path`` is
+        "" for no background subtraction.
 
     Returns
     -------
     res : list of (int, list)
         Coadd index and its ``find_stars`` result.
     """
-    idxs, stack_path, shape, bad_path, allowed_path, st = args
+    idxs, stack_path, shape, bad_path, allowed_path, bg_path, st = args
     mm = np.memmap(stack_path, np.float32, "r", shape=tuple(shape))
     bad = np.load(bad_path) if bad_path else None
     allowed = np.load(allowed_path)
+    bg = np.load(bg_path) if bg_path else None
     res = []
     for i in idxs:
         img = np.array(mm[i], dtype=np.float32)
         if bad is not None:
             img[bad] = np.nan
+        if bg is not None:
+            img = sub_background(img, bg, allowed)
         res.append((int(i), find_stars(img, st, allowed)))
     return res
 
@@ -180,15 +219,16 @@ def run(stack_path: str, shape: Tuple[int, int, int], bad_path: str, st: Dict, l
     bad_path : str
         Boolean bad-pixel map (``.npy``), or "".
     st : dict
-        Settings (``find_stars``) and ``workers``.
+        Settings (``find_stars``, ``allowed_region``), ``star_bg_n``, ``star_bg_seed`` and
+        ``workers``.
     log : callable, default print
         Progress output.
 
     Returns
     -------
     stars : list of list
-        Per coadd, its ``find_stars`` result. ``allowed.npy`` (the search region) is written
-        beside the stack.
+        Per coadd, its ``find_stars`` result. ``allowed.npy`` (the search region) and, with
+        ``star_bg_n`` > 0, ``star_bg.npy`` (the subtracted median) are written beside the stack.
     """
     import os
     import warnings
@@ -205,17 +245,37 @@ def run(stack_path: str, shape: Tuple[int, int, int], bad_path: str, st: Dict, l
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         med = np.nanmedian(np.stack(frames), axis=0)
-    del mm
     allowed = allowed_region(med, st)
     allowed_path = os.path.join(os.path.dirname(stack_path), "allowed.npy")
     np.save(allowed_path, allowed)
     log(f"  stars: search region {100 * allowed.mean():.1f}% of the frame"
         + (f" (around {len(st['star_guess'])} guesses)" if st.get("star_guess") else ""))
+    bg_path = ""
+    nbg = min(int(st.get("star_bg_n") or 0), n)
+    if nbg >= 3:
+        rng = np.random.default_rng(int(st.get("star_bg_seed", 1)))
+        draw = np.sort(rng.choice(n, nbg, replace=False))
+        bgs = np.empty((nbg,) + tuple(shape[1:]), np.float32)
+        for k, i in enumerate(draw):
+            bgs[k] = mm[i]
+            if bad is not None:
+                bgs[k][bad] = np.nan
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            bg = np.nanmedian(bgs, axis=0).astype(np.float32)
+        del bgs
+        bg_path = os.path.join(os.path.dirname(stack_path), "star_bg.npy")
+        np.save(bg_path, bg)
+        log(f"  stars: subtracting the median of {nbg} coadds drawn at random from {n}")
+    else:
+        log("  stars: no background subtraction (star_bg_n < 3 or too few coadds)")
+    del mm
     blocks = [list(range(i, min(i + 16, n))) for i in range(0, n, 16)]
     out: List[List] = [[] for _ in range(n)]
     ctx = mp.get_context("spawn")
     with ProcessPoolExecutor(max_workers=max(1, min(st["workers"], len(blocks))), mp_context=ctx) as ex:
-        for j, res in enumerate(ex.map(_stars_task, [(b, stack_path, shape, bad_path or None, allowed_path, st)
+        for j, res in enumerate(ex.map(_stars_task, [(b, stack_path, shape, bad_path or None, allowed_path,
+                                                      bg_path, st)
                                                      for b in blocks]), 1):
             for i, s in res:
                 out[i] = s

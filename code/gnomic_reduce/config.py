@@ -46,10 +46,12 @@ GNOMIC_DEFAULTS: Dict[str, Any] = {
     "star_smooth_sigma": 2.0,   # Gaussian sigma of the smoothing for star finding, pixels
     "star_min_sep": 30.0,       # least separation of two star images, pixels
     "star_snr_min": 10.0,       # least peak S/N of a star image
-    "field_frac": 0.5,          # lit field: block medians above this share of the 5th-95th percentile range
+    "field_frac": 0.5,          # lit field: smoothed median above this share of its 5th-95th percentile range
     "field_margin": 40.0,       # stars are not searched within this many pixels of the lit field's edge
     "star_guess": None,         # optional [[x, y], ...] detector positions to search around (D, this frame)
     "star_search_r": 80.0,      # radius around each guess, pixels
+    "star_bg_n": 50,            # coadds, drawn at random over the sequence, whose median is subtracted before star finding (0 = none)
+    "star_bg_seed": 1,          # seed of that draw
     "nod_tol": 15.0,            # star positions within this many pixels belong to one nod position
     "nod_min_coadds": 3,        # a nod position needs this many coadds; others are strays (dropped)
     # background

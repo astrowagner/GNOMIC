@@ -299,11 +299,11 @@ def main(argv: List[str]) -> int:
 
     def head(h: fits.Header, layout: str) -> fits.Header:
         """Add the mask's description cards to a header (``layout`` names the arrangement)."""
-        h["ARRANGE"] = (layout, "DETECTOR_XY: D[Y,X]; ASSEMBLED: cold-test array A")
+        h["ARRANGE"] = (layout, "DETECTOR_XY: D[Y,X]; ASSEMBLED: array A")
         h["MASKTAG"] = t
         h["GOODVAL"] = (0, "0 = good; bits below")
         for n, b in badpix.BITS.items():
-            h[f"BIT{b}"] = (n, "skipped: " + res["skipped"][n] if n in res["skipped"] else "flag")
+            h[f"BIT{b}"] = (n, ("skipped: " + res["skipped"][n])[:44] if n in res["skipped"] else "flag")
         h["NSIG"] = a.nsig
         h["HDARKADU"] = a.high_dark_adu
         h["HOTRATE"] = a.hot_rate

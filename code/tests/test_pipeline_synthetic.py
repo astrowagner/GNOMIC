@@ -195,6 +195,30 @@ def main():
     print(f"ok  star finding: an 8200 ADU field-stop edge beats a 1500 ADU star without the search region "
           f"(found {plain[0][0]:.0f}, {plain[0][1]:.0f}); with it the star is found at {reg[0][0]:.2f}, {reg[0][1]:.2f}")
 
+    # a fixed feature inside the lit field, brighter than the star (as on sky, UT 2026-12-19):
+    # the search region cannot exclude it, the median of the sequence removes it
+    from gnomic_reduce.stars import sub_background
+    fixed = np.where(lit, 9000.0, 800.0) + synthetic.gauss(800, 1000, 380.0, 300.0, 6.0, 4000.0)
+    seq, truth = [], []
+    for k in range(40):
+        sx, sy = 560.0 + 3.0 * k, 420.0 + 1.5 * np.sin(k / 3)        # the star drifts 117 px
+        f = fixed * (1 + 0.02 * np.sin(k)) + synthetic.gauss(800, 1000, sx, sy, 8.0, 1500.0)
+        seq.append((f + rng.normal(0, 20, f.shape)).astype(np.float32)); truth.append((sx, sy))
+    seq = np.array(seq)
+    bgm = np.median(seq[rng.choice(40, 20, replace=False)], axis=0)
+    reg = allowed_region(np.median(seq, axis=0), st0)
+    err_plain, err_bg = [], []
+    for k in (0, 13, 27, 39):
+        p0 = find_stars(seq[k], st0, reg)[0]
+        p1 = find_stars(sub_background(seq[k], bgm, reg), st0, reg)[0]
+        err_plain.append(np.hypot(p0[0] - truth[k][0], p0[1] - truth[k][1]))
+        err_bg.append(np.hypot(p1[0] - truth[k][0], p1[1] - truth[k][1]))
+    assert min(err_plain) > 20, err_plain
+    assert max(err_bg) < 1.0, err_bg
+    print(f"ok  star finding: a fixed 4000 ADU feature inside the field wins without the sequence median "
+          f"(off by {min(err_plain):.0f}-{max(err_plain):.0f} px); minus the median of 20 random coadds the drifting "
+          f"star is found within {max(err_bg):.2f} px")
+
     t_start = dt.datetime(2026, 12, 19, 6, 30, 0)
     from astropy import units as u
     from astropy.time import Time
