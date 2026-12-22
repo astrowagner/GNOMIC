@@ -46,7 +46,9 @@ background coadds masked within 1 FWHM except the star scored (FWHM measured on 
 
 The sigmas are measured only in the lit field away from its edges (``background.fit_region``,
 of the median of 21 coadds spread over the sequence), and the fits use only those pixels too, as
-the reduction does; the map is written to ``fit_region.npy`` in ``--out``. Off the lit field a
+the reduction does; the map is written to ``fit_region.npy`` in ``--out``. The rows of the
+crossed field stops between the apertures (``bg_exclude_y``, ``--exclude-y``) are left out of
+both, and each star is scored only on its own side of them. Off the lit field a
 fitted offset b would show as residual that says nothing about the sky.
 
 Outputs (in ``--out``, default ``<reduction>/bg_separation``): ``bg_separation_rows.csv`` (one
@@ -75,7 +77,8 @@ from typing import Dict, List
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from gnomic_reduce.background import bg_model, choose_background, destripe, disk_mask, fit_region, median_background  # noqa: E402
+from gnomic_reduce.background import (bg_model, choose_background, destripe, disk_mask, fit_region,  # noqa: E402
+                                       lobe_rows, median_background)
 from gnomic_reduce.stars import aperture_good  # noqa: E402
 from gnomic_reduce.badpix import robust_sigma  # noqa: E402
 from gnomic_reduce.config import MAX_WORKERS  # noqa: E402
@@ -133,7 +136,7 @@ def background_of(js: List[int], stars, rad: float) -> np.ndarray:
 
 
 def score(sub: np.ndarray, stars_i, others, fwhm: float, radius: float = 200.0,
-          lit: np.ndarray = None) -> List[Dict]:
+          lit: np.ndarray = None, st: Dict = None) -> List[Dict]:
     """Score one background-subtracted coadd around each of its star images.
 
     Parameters
@@ -150,7 +153,10 @@ def score(sub: np.ndarray, stars_i, others, fwhm: float, radius: float = 200.0,
         Cut radius, pixels (``rms_cut``).
     lit : ndarray of bool, shape (ny, nx), optional
         Pixels that the sigmas may use (``background.fit_region``: the lit field away from its
-        edges); default all. The flux is summed regardless.
+        edges, less the crossed field stops); default all. The flux is summed regardless.
+    st : dict, optional
+        Settings; with ``bg_exclude_y``, each star's annuli and cut use only its own side of the
+        crossed field stops (``background.lobe_rows``).
 
     Returns
     -------
@@ -183,6 +189,8 @@ def score(sub: np.ndarray, stars_i, others, fwhm: float, radius: float = 200.0,
         ok = np.isfinite(box) & ~other
         if lit is not None:
             ok &= lit[ya:yb, xa:xb]
+        if st is not None:
+            ok &= lobe_rows(ny, y, st)[ya:yb][:, None]
         a1 = ok & (rr >= fwhm) & (rr < 5 * fwhm)
         a2 = ok & (rr >= 5 * fwhm) & (rr < 15 * fwhm)
         ap = np.isfinite(box) & (rr < fwhm)
@@ -238,7 +246,7 @@ def _task(args) -> List[Dict]:
                 r = 40
                 cut0 = sub[max(int(y) - r, 0):int(y) + r, max(int(x) - r, 0):int(x) + r]
                 fwhm = measure_fwhm(cut0, r_max=r) or 8.0
-            for s in score(sub, stars[i], others, fwhm, float(st["radius"]), _G["region"]):
+            for s in score(sub, stars[i], others, fwhm, float(st["radius"]), _G["region"], st):
                 if kstar is not None and s["star"] != kstar:
                     continue
                 rows.append(dict(s, target=i, variant=label, kind=kind, value=value, n_bg=len(js),
@@ -274,6 +282,8 @@ def main(argv: List[str]) -> int:
     ap.add_argument("--windows", type=float, nargs="*", default=[5.0, 10.0, 20.0])
     ap.add_argument("--window-min-frames", type=int, default=1000)
     ap.add_argument("--pca-k", type=int, nargs="*", default=[3, 10])
+    ap.add_argument("--exclude-y", type=int, nargs="*", help="rows lo hi of the crossed field stops (default: the "
+                    "reduction's bg_exclude_y, else gnomic_reduce's default); no values = no band")
     a = ap.parse_args(argv)
     work = os.path.join(a.reduction, "work")
     out = a.out or os.path.join(a.reduction, "bg_separation")
@@ -312,6 +322,13 @@ def main(argv: List[str]) -> int:
     nfr = np.array([int(r.get("n_read") or r.get("n") or 1) for r in rows])
     good2 = [[bool(b)] * 2 for b in both]
     base = dict(st, bg_n=0, bg_min_gap=1, bg_balance=False, bg_fit_rin=st.get("bg_fit_rin", 80.0))
+    if a.exclude_y is not None:
+        base["bg_exclude_y"] = a.exclude_y or None
+    elif "bg_exclude_y" not in base:
+        from gnomic_reduce.config import GNOMIC_DEFAULTS
+        base["bg_exclude_y"] = GNOMIC_DEFAULTS["bg_exclude_y"]
+    st = dict(st, bg_exclude_y=base["bg_exclude_y"])
+    print(f"crossed field stops left out: rows {base['bg_exclude_y']}", flush=True)
 
     def rule(i: int, window: float, minf: int, balance: bool = False) -> List[int]:
         """Background coadds for target i by the reduction's rule, both apertures good."""

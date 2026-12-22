@@ -70,6 +70,9 @@ GNOMIC_DEFAULTS: Dict[str, Any] = {
     "bg_min_gap": 1,            # least distance in files between a coadd and its background files
     "bg_fit": "median",         # "median"; "scale": a x median + b fitted around the star; "pca": bg_pca_k components
     "bg_pca_k": 5,              # "pca": principal components of the background coadds fitted
+    "bg_exclude_y": [740, 920], # crossed field stops between the apertures (coadd-frame rows lo-hi, px; detector Y for full
+                                # frames, read off the UT 2026 Dec 19 Procyon sky): left out of background fits and scores, and
+                                # each aperture uses only its own side of them; None = no band
     "bg_fit_rin": 80.0,         # "scale"/"pca": fit only pixels farther than this from the coadd's star images, px
     "bg_spatial_sigma": 30.0,   # "spatial" mode: Gaussian sigma of the smooth background, pixels
     "star_mask_radius": 40.0,   # star images within this radius are masked in background frames, pixels

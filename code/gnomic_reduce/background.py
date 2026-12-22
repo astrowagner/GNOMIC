@@ -14,8 +14,9 @@ coadd and good aperture:
    masked (NaN) within ``star_mask_radius``. The model (``bg_model``) is their per-pixel median
    (``bg_fit = "median"``); or a x median + b (``"scale"``); or a x their mean + b plus their
    first ``bg_pca_k`` principal components (``"pca"``), the last two fitted to this coadd over
-   the aperture's cut, beyond ``bg_fit_rin`` from its star images and inside the lit field
-   away from its edges (``fit_region``). A median model is shared by
+   the aperture's cut, beyond ``bg_fit_rin`` from its star images, inside the lit field
+   away from its edges (``fit_region``) and on the aperture's own side of the crossed field
+   stops (``bg_exclude_y``, ``lobe_rows``). A median model is shared by
    the apertures that get the same background coadds. ``bg_mode = "spatial"`` (no nods): the coadd blurred with a Gaussian of
    sigma ``bg_spatial_sigma``, its stars masked, by normalized convolution.
 2. **Destriping** (``destripe``): a detector X column within one quadrant is one row as read
@@ -217,6 +218,39 @@ def _fit_region(shape: Tuple[int, int], x: float, y: float, r: int, centers, rin
     return sy, sx, far
 
 
+def lobe_rows(ny: int, y: float, st: Dict) -> np.ndarray:
+    """Rows that an aperture's background may use: its own side of the crossed field stops.
+
+    Parameters
+    ----------
+    ny : int
+        Rows in the frame.
+    y : float
+        The aperture's star image, row (coadd-frame Y), px.
+    st : dict
+        Setting ``bg_exclude_y``: [lo, hi], the rows of the crossed field stops between the
+        apertures, or None.
+
+    Returns
+    -------
+    rows : ndarray of bool, shape (ny,)
+        Rows below ``lo`` for a star below the band, above ``hi`` for a star above it; with no
+        band, or a star inside it, every row outside the band (all rows when None).
+    """
+    rows = np.ones(ny, bool)
+    band = st.get("bg_exclude_y")
+    if not band:
+        return rows
+    lo, hi = int(band[0]), int(band[1])
+    yy = np.arange(ny)
+    rows &= (yy < lo) | (yy > hi)
+    if y < lo:
+        rows &= yy < lo
+    elif y > hi:
+        rows &= yy > hi
+    return rows
+
+
 def fit_region(stack, st: Dict, nsample: int = 21) -> np.ndarray:
     """Where the background fit may look: the lit field, away from the field stop's edges.
 
@@ -225,20 +259,26 @@ def fit_region(stack, st: Dict, nsample: int = 21) -> np.ndarray:
     stack : ndarray, shape (n, ny, nx)
         Coadds (memory map).
     st : dict
-        Settings ``field_frac`` and ``field_margin`` (``stars.allowed_region``).
+        Settings ``field_frac`` and ``field_margin`` (``stars.allowed_region``) and
+        ``bg_exclude_y`` (``lobe_rows``).
     nsample : int, default 21
         Coadds, evenly spaced over the sequence, whose median shows the field.
 
     Returns
     -------
     region : ndarray of bool, shape (ny, nx)
-        ``stars.allowed_region`` of their median, without ``star_guess``.
+        ``stars.allowed_region`` of their median, without ``star_guess``, less the rows of the
+        crossed field stops (``bg_exclude_y``), which are lit but carry no sky.
     """
     from .stars import allowed_region
     n = stack.shape[0]
     idx = np.unique(np.linspace(0, n - 1, min(nsample, n)).astype(int))
     med = median_background(list(idx), [[] for _ in range(n)], 0.0, stack)
-    return allowed_region(med, dict(st, star_guess=None))
+    region = allowed_region(med, dict(st, star_guess=None))
+    band = st.get("bg_exclude_y")
+    if band:
+        region &= lobe_rows(region.shape[0], 0.5 * (band[0] + band[1]), st)[:, None]    # every row outside the band
+    return region
 
 
 def bg_model(i: int, js: Sequence[int], k: int, stars: Sequence[List], st: Dict, stack,
@@ -273,7 +313,8 @@ def bg_model(i: int, js: Sequence[int], k: int, stars: Sequence[List], st: Dict,
     model : ndarray of float32, shape (ny, nx)
         "median": the median. "scale": a x median + b, with a and b fitted by least squares
         (one 3-sigma clip) to this coadd over the box of half size ``radius`` around the
-        aperture's image, beyond ``bg_fit_rin`` from its star images and on good pixels.
+        aperture's image, beyond ``bg_fit_rin`` from its star images, on good pixels, inside
+        ``region`` and on the aperture's own side of the crossed field stops (``lobe_rows``).
         "pca": a x (the background coadds' mean) + b + their first ``bg_pca_k`` principal
         components, all fitted together by least squares over the same pixels (masked pixels
         of a background coadd take the median's value); over the whole frame the model is the
@@ -296,6 +337,7 @@ def bg_model(i: int, js: Sequence[int], k: int, stars: Sequence[List], st: Dict,
         m &= ~bad[sy, sx]
     if region is not None:
         m &= region[sy, sx]
+    m &= lobe_rows(img.shape[0], y, st)[sy][:, None]
     if mode == "scale":
         a, b = 1.0, 0.0
         if m.sum() > 100:
