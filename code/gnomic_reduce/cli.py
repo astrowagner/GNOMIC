@@ -95,9 +95,9 @@ def main(argv: List[str]) -> int:
             return 2
         print(json.dumps({k: st[k] for k in ("dataset", "data_root", "folder", "kind", "target", "ut", "files",
                                              "dark", "badpix", "coadd", "n_stars", "bg_mode", "bg_window_min",
-                                             "bg_min_frames", "bg_balance", "bg_fit", "bg_n", "bg_min_gap",
+                                             "bg_min_frames", "bg_balance", "bg_fit", "bg_pca_k", "bg_pca_window_min", "bg_n", "bg_min_gap",
                                              "radius", "prebin", "pa_source", "ra_hours", "dec_deg", "workers",
-                                             "out_root")}, indent=1))
+                                             "out_root", "out_suffix")}, indent=1))
         print(f"{len(files)} files" + (f": {os.path.basename(files[0])} .. {os.path.basename(files[-1])}" if files else ""))
         return 0
     from .pipeline import run

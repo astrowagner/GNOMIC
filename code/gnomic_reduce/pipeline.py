@@ -22,7 +22,7 @@ import json
 import os
 import sys
 import time
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 import numpy as np
 from astropy.io import fits
@@ -212,6 +212,50 @@ def set_aside(out: str, stage: str, log=print) -> str:
     return dest
 
 
+SEED_FILES = ("state_inventory.json", "state_coadd.json", "state_stars.json", "state_angles.json", "aperture_split.json",
+              "bad_frame.npy", "dark_frame.npy", "star_bg.npy", "allowed.npy")
+
+
+def seed_from_base(base: str, out: str, log=print) -> List[str]:
+    """Start a suffixed output folder from the unsuffixed run's coadds and stars.
+
+    Parameters
+    ----------
+    base : str
+        The unsuffixed run's output folder; its ``work`` must hold ``state_stars.json``.
+    out : str
+        The new folder; must not exist.
+    log : callable, default print
+        Progress output.
+
+    Returns
+    -------
+    seeded : list of str
+        Names placed in ``<out>/work``: ``coadds.f32`` as a symbolic link to the base run's
+        (read only here; nothing in this folder writes to it), and copies of the base run's
+        ``SEED_FILES`` that exist (the states up to angles and the calibration maps), plus
+        ``inventory.csv`` and ``nods.csv`` copied into ``out``. The background and later stages
+        then run in ``out``.
+    """
+    import shutil
+    bw = os.path.join(base, "work")
+    if not os.path.exists(os.path.join(bw, "state_stars.json")):
+        raise FileNotFoundError(f"{bw}/state_stars.json: run the unsuffixed dataset through stars first")
+    ow = os.path.join(out, "work")
+    os.makedirs(ow)
+    os.symlink(os.path.abspath(os.path.join(bw, "coadds.f32")), os.path.join(ow, "coadds.f32"))
+    seeded = ["coadds.f32 (link)"]
+    for f in SEED_FILES:
+        if os.path.exists(os.path.join(bw, f)):
+            shutil.copy2(os.path.join(bw, f), os.path.join(ow, f))
+            seeded.append(f)
+    for f in ("inventory.csv", "nods.csv"):
+        if os.path.exists(os.path.join(base, f)):
+            shutil.copy2(os.path.join(base, f), os.path.join(out, f))
+    log(f"seeded from {base}: {', '.join(seeded)}")
+    return seeded
+
+
 def run(st: Dict, resume: bool = False, stop_after: Optional[str] = None, redo_from: Optional[str] = None) -> Dict:
     """Reduce one dataset.
 
@@ -221,7 +265,10 @@ def run(st: Dict, resume: bool = False, stop_after: Optional[str] = None, redo_f
         Settings (``config.load_settings``), with ``dataset``.
     resume : bool, default False
         Continue in an existing output folder, skipping finished stages. Without it the run
-        stops if the output folder exists.
+        stops if the output folder exists. With ``out_suffix``, the output folder is
+        ``<dataset><out_suffix>``; when it does not exist yet it is first seeded from the
+        unsuffixed run (``seed_from_base``), so the run starts at the first stage after
+        ``angles`` that has no state.
     stop_after : str, optional
         Last stage to run (one of ``STAGES``).
     redo_from : str, optional
@@ -233,9 +280,12 @@ def run(st: Dict, resume: bool = False, stop_after: Optional[str] = None, redo_f
     summary : dict
         What ``summary.json`` holds (or, with ``stop_after``, the state so far).
     """
-    out = os.path.join(st["out_root"], st["dataset"])
+    out = os.path.join(st["out_root"], st["dataset"] + (st.get("out_suffix") or ""))
     work = os.path.join(out, "work")
-    if os.path.exists(out) and not resume:
+    seeded = None
+    if st.get("out_suffix") and not os.path.exists(out):
+        seeded = seed_from_base(os.path.join(st["out_root"], st["dataset"]), out)
+    elif os.path.exists(out) and not resume:
         raise FileExistsError(f"{out} exists; use --resume to continue it, or another --set dataset=NAME")
     if os.path.exists(os.path.join(out, "summary.json")) and not redo_from:
         raise FileExistsError(f"{out}/summary.json exists: this dataset is finished")
@@ -244,6 +294,8 @@ def run(st: Dict, resume: bool = False, stop_after: Optional[str] = None, redo_f
     os.makedirs(work, exist_ok=True)
     log = Log(os.path.join(out, "run.log"))
     log(f"gnomic_reduce {__version__}: {st['dataset']} -> {out}; {st['workers']} workers")
+    if seeded:
+        log(f"started from {os.path.join(st['out_root'], st['dataset'])}: {', '.join(seeded)}")
     if redo_from:
         set_aside(out, redo_from, log)
     with open(os.path.join(out, f"settings_{time.strftime('%Y%m%dT%H%M%S')}.json"), "x") as fh:
