@@ -89,7 +89,7 @@ reduce-gnomic EpsEri_UT20261219 --workers 24                                    
 ```
 
 - **Output:** `/Volumes/RAID64TB/GNOMIC/reduction/<dataset>[_f<first>-<last>]/`.
-- **`--set NAME=VALUE`:** overrides any setting (`code/gnomic_reduce/config.py`), e.g. `--set bg_n=3 --set bg_min_gap=2`.
+- **`--set NAME=VALUE`:** overrides any setting (`code/gnomic_reduce/config.py`), e.g. `--set bg_window_min=10 --set bg_min_frames=1000 --set bg_fit=scale`.
 - **`--resume`:** continues a run from its last finished stage. A new `--set` affects only the stages still to run.
 - **`--dry-run`:** lists the files and settings.
 
@@ -99,7 +99,7 @@ reduce-gnomic EpsEri_UT20261219 --workers 24                                    
 python3 test_background_separation.py /Volumes/RAID64TB/GNOMIC/reduction/Procyon_UT20261219_f1484-1523 --workers 24
 ```
 
-This needs a reduction that has finished its `stars` stage. It scores backgrounds made from the other nod's coadds 1, 2, 3, 5, 10 and 20 files away, and nearest-N medians (N = 1, 3, 5, 10). It writes a table and a figure to `<reduction>/bg_separation/`.
+This needs a reduction that has finished its `stars` stage. It scores backgrounds made from the other nod's coadds 1, 2, 3, 5, 10 and 20 files away, and nearest-N medians (N = 1, 3, 5, 10). It also scores the reduction's own selection rules: the nearest coadds holding at least 400, 1000, 2000 or 4000 raw frames; every coadd within 5, 10 or 20 minutes (at least 1000 frames); the 10-minute window balanced before and after; and the 10-minute window with a scale fit or a PCA fit (3 and 10 components). It writes a table and a figure to `<reduction>/bg_separation/`; `--out` picks another folder.
 
 ### 4. Angle Check From Headers
 

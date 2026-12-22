@@ -5,12 +5,17 @@ aperture's image is reduced only where it is good (``stars.aperture_good``), and
 is chosen from where that aperture's star is, whatever the other aperture is doing. For each
 coadd and good aperture:
 
-1. **Background.** ``bg_mode = "nod"``: the per-pixel median of the ``bg_n`` coadds nearest in
-   time in which this aperture's image is good and lies more than 2 x ``star_mask_radius`` from
-   its image here, and no image of theirs lies that close to it, at least ``bg_min_gap`` files
-   away and within ``bg_max_dt_min`` minutes, with each background coadd's own star images
-   masked (NaN) within ``star_mask_radius``. Where both apertures get the same background
-   coadds, the frame is processed once. ``bg_mode = "spatial"`` (no nods): the coadd blurred with a Gaussian of
+1. **Background.** ``bg_mode = "nod"``. Background coadds (``choose_background``) are those in
+   which this aperture's image is good and lies more than 2 x ``star_mask_radius`` from its image
+   here, with no image of theirs that close to it, at least ``bg_min_gap`` files away: every one
+   within ``bg_window_min`` minutes, and if those hold fewer than ``bg_min_frames`` raw frames,
+   the nearest in time until they do, however far. ``bg_balance`` takes equal frames before
+   and after the coadd where both sides have some. Each background coadd's own star images are
+   masked (NaN) within ``star_mask_radius``. The model (``bg_model``) is their per-pixel median
+   (``bg_fit = "median"``); or a x median + b (``"scale"``); or a x their mean + b plus their
+   first ``bg_pca_k`` principal components (``"pca"``), the last two fitted to this coadd over
+   the aperture's cut, beyond ``bg_fit_rin`` from its star images. A median model is shared by
+   the apertures that get the same background coadds. ``bg_mode = "spatial"`` (no nods): the coadd blurred with a Gaussian of
    sigma ``bg_spatial_sigma``, its stars masked, by normalized convolution.
 2. **Destriping** (``destripe``): a detector X column within one quadrant is one row as read
    (``layout``), so each column of each quadrant has its median subtracted, over good pixels
@@ -38,7 +43,7 @@ _G: Dict = {}
 
 
 def choose_background(i: int, k: int, t_s: np.ndarray, file_k: np.ndarray, good: Sequence[Sequence[bool]],
-                      stars: Sequence[List], st: Dict) -> List[int]:
+                      stars: Sequence[List], st: Dict, nfr: Optional[np.ndarray] = None) -> List[int]:
     """Choose the background coadds of one coadd's aperture.
 
     Parameters
@@ -56,33 +61,63 @@ def choose_background(i: int, k: int, t_s: np.ndarray, file_k: np.ndarray, good:
     stars : sequence of list
         Star images of every coadd.
     st : dict
-        Settings ``bg_n``, ``bg_min_gap``, ``bg_max_dt_min``, ``star_mask_radius``.
+        Settings ``bg_window_min``, ``bg_min_frames``, ``bg_balance``, ``bg_n``, ``bg_min_gap``,
+        ``star_mask_radius``.
+    nfr : ndarray of int, shape (n,), optional
+        Raw frames in each coadd (default 1 each).
 
     Returns
     -------
     js : list of int
-        Up to ``bg_n`` coadd indices, nearest in time first: coadds whose aperture-k image is
-        good and more than 2 x ``star_mask_radius`` from this one's, with no image of theirs
-        that close to it. Empty when this image is not good or none qualifies.
+        Coadd indices, nearest in time first. They qualify when their aperture-k image is good
+        and more than 2 x ``star_mask_radius`` from this one's, with no image of theirs that
+        close to it, at least ``bg_min_gap`` files away. All those within ``bg_window_min``
+        minutes are taken; then, while they hold fewer than ``bg_min_frames`` raw frames, the
+        next nearest. With ``bg_balance`` the window's side with more frames is trimmed (its
+        farthest coadds first) to no more frames than the other side, where both sides have
+        some, and the minimum is filled from the two sides in turn. ``bg_n`` > 0 keeps only the
+        nearest that many. Empty when this image is not good or none qualifies.
     """
     if not good[i][k]:
         return []
+    nfr = np.ones(len(t_s), int) if nfr is None else np.asarray(nfr)
     sep = 2.0 * float(st["star_mask_radius"])
     dt = np.abs(t_s - t_s[i])
     order = np.argsort(dt, kind="stable")
     mine = np.array(stars[i][k][:2], float)
-    out = []
+    qual = []
     for j in order:
-        if dt[j] > 60.0 * float(st["bg_max_dt_min"]):
-            break
         if j == i or not good[j][k] or abs(int(file_k[j]) - int(file_k[i])) < int(st["bg_min_gap"]):
             continue
         theirs = np.array([s[:2] for s in stars[j]], float)
         if np.hypot(theirs[:, 0] - mine[0], theirs[:, 1] - mine[1]).min() <= sep:
             continue
-        out.append(int(j))
-        if len(out) >= int(st["bg_n"]):
-            break
+        qual.append(int(j))
+    win = 60.0 * float(st["bg_window_min"])
+    need = int(st["bg_min_frames"])
+    if not st.get("bg_balance"):
+        out = [j for j in qual if dt[j] <= win]
+        rest = [j for j in qual if dt[j] > win]
+        while rest and sum(int(nfr[j]) for j in out) < need:
+            out.append(rest.pop(0))
+    else:
+        sides = [[j for j in qual if t_s[j] < t_s[i]], [j for j in qual if t_s[j] >= t_s[i]]]
+        inw = [[j for j in sd if dt[j] <= win] for sd in sides]
+        rest = [[j for j in sd if dt[j] > win] for sd in sides]
+        if inw[0] and inw[1]:
+            cap = min(sum(int(nfr[j]) for j in w) for w in inw)
+            for w in inw:
+                while sum(int(nfr[j]) for j in w) > cap and len(w) > 1:
+                    w.pop()
+        out = inw[0] + inw[1]
+        turn = 0
+        while (rest[0] or rest[1]) and sum(int(nfr[j]) for j in out) < need:
+            sd = turn if rest[turn] else 1 - turn
+            out.append(rest[sd].pop(0))
+            turn = 1 - turn
+        out.sort(key=lambda j: dt[j])
+    if int(st.get("bg_n") or 0) > 0:
+        out = out[:int(st["bg_n"])]
     return out
 
 
@@ -113,6 +148,173 @@ def disk_mask(shape: Tuple[int, int], centers: Sequence[Tuple[float, float]], r:
         dy, dx = np.mgrid[ya:yb, xa:xb]
         m[ya:yb, xa:xb] |= (dx - x) ** 2 + (dy - y) ** 2 <= r * r
     return m
+
+
+def median_background(js: Sequence[int], stars: Sequence[List], rad: float, stack, rows_per: int = 128) -> np.ndarray:
+    """Per-pixel median of background coadds with their own star images masked.
+
+    Parameters
+    ----------
+    js : sequence of int
+        Background coadds.
+    stars : sequence of list
+        Star images of every coadd.
+    rad : float
+        Mask radius around each background coadd's star images, pixels.
+    stack : ndarray, shape (n, ny, nx)
+        Coadds (memory map).
+    rows_per : int, default 128
+        Rows taken at a time, to bound memory with many background coadds.
+
+    Returns
+    -------
+    med : ndarray of float32, shape (ny, nx)
+        NaN-ignoring median over ``js``; NaN where every background coadd is masked.
+    """
+    ny, nx = stack.shape[1:]
+    med = np.empty((ny, nx), np.float32)
+    masks = {j: disk_mask((ny, nx), [s[:2] for s in stars[j]], rad) for j in js}
+    for y0 in range(0, ny, rows_per):
+        y1 = min(y0 + rows_per, ny)
+        blk = np.empty((len(js), y1 - y0, nx), np.float32)
+        for q, j in enumerate(js):
+            blk[q] = stack[j, y0:y1]
+            blk[q][masks[j][y0:y1]] = np.nan
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            med[y0:y1] = np.nanmedian(blk, axis=0) if len(js) > 1 else blk[0]
+    return med
+
+
+def _fit_region(shape: Tuple[int, int], x: float, y: float, r: int, centers, rin: float) -> Tuple[slice, slice, np.ndarray]:
+    """The cut box around an image and which of its pixels are far from every star image.
+
+    Parameters
+    ----------
+    shape : tuple of int
+        Frame (ny, nx).
+    x, y : float
+        The aperture's image, pixels.
+    r : int
+        Half size of the box, pixels.
+    centers : sequence of (x, y)
+        Star images to stay away from (the coadd's own).
+    rin : float
+        Distance to keep from them, pixels.
+
+    Returns
+    -------
+    sy, sx : slice
+        The box, clipped to the frame.
+    far : ndarray of bool, shape of the box
+        Pixels farther than ``rin`` from every center.
+    """
+    ny, nx = shape
+    sy = slice(max(int(round(y)) - r, 0), min(int(round(y)) + r, ny))
+    sx = slice(max(int(round(x)) - r, 0), min(int(round(x)) + r, nx))
+    far = ~disk_mask((ny, nx), centers, rin)[sy, sx]
+    return sy, sx, far
+
+
+def bg_model(i: int, js: Sequence[int], k: int, stars: Sequence[List], st: Dict, stack,
+             bad: Optional[np.ndarray] = None, med: Optional[np.ndarray] = None) -> Tuple[np.ndarray, Dict]:
+    """Background model of one coadd's aperture from its background coadds.
+
+    Parameters
+    ----------
+    i : int
+        Coadd index.
+    js : sequence of int
+        Its background coadds (``choose_background``).
+    k : int
+        Aperture index; the fit (``scale``, ``pca``) uses this aperture's cut box.
+    stars : sequence of list
+        Star images of every coadd.
+    st : dict
+        Settings ``bg_fit``, ``bg_pca_k``, ``bg_fit_rin``, ``star_mask_radius``, ``radius``.
+    stack : ndarray, shape (n, ny, nx)
+        Coadds (memory map).
+    bad : ndarray of bool, shape (ny, nx), optional
+        Bad pixels, left out of the fit.
+    med : ndarray, shape (ny, nx), optional
+        ``median_background`` of ``js``, if already made.
+
+    Returns
+    -------
+    model : ndarray of float32, shape (ny, nx)
+        "median": the median. "scale": a x median + b, with a and b fitted by least squares
+        (one 3-sigma clip) to this coadd over the box of half size ``radius`` around the
+        aperture's image, beyond ``bg_fit_rin`` from its star images and on good pixels.
+        "pca": a x (the background coadds' mean) + b + their first ``bg_pca_k`` principal
+        components, all fitted together by least squares over the same pixels (masked pixels
+        of a background coadd take the median's value); over the whole frame the model is the
+        matching weighted sum of the background coadds plus b.
+    info : dict
+        ``fit``, ``a`` and ``b``, and for "pca" ``k`` (components used).
+    """
+    rad = float(st["star_mask_radius"])
+    if med is None:
+        med = median_background(js, stars, rad, stack)
+    mode = st.get("bg_fit", "median")
+    if mode == "median" or not js:
+        return med, {"fit": "median"}
+    img = np.asarray(stack[i], dtype=np.float32)
+    x, y = stars[i][k][:2]
+    sy, sx, far = _fit_region(img.shape, x, y, int(st["radius"]), [s[:2] for s in stars[i]], float(st["bg_fit_rin"]))
+    t = img[sy, sx]
+    m = far & np.isfinite(t) & np.isfinite(med[sy, sx])
+    if bad is not None:
+        m &= ~bad[sy, sx]
+    if mode == "scale":
+        a, b = 1.0, 0.0
+        if m.sum() > 100:
+            keep = m.copy()
+            for _ in range(2):
+                A = np.stack([med[sy, sx][keep], np.ones(int(keep.sum()))], 1)
+                (a, b), *_ = np.linalg.lstsq(A, t[keep], rcond=None)
+                r_ = t - (a * med[sy, sx] + b)
+                sig = robust_sigma(r_[keep])
+                keep = m & (np.abs(r_) <= 3 * sig) if np.isfinite(sig) and sig > 0 else m
+        return (a * med + b).astype(np.float32), {"fit": "scale", "a": float(a), "b": float(b)}
+    if mode != "pca":
+        raise ValueError(f"bg_fit {mode!r}: use median, scale or pca")
+    nb = len(js)
+    B = np.empty((nb, int(m.sum())), np.float64)
+    for q, j in enumerate(js):
+        f = np.array(stack[j, sy, sx], dtype=np.float32)
+        f[disk_mask(img.shape, [s[:2] for s in stars[j]], rad)[sy, sx]] = np.nan
+        f = np.where(np.isfinite(f), f, med[sy, sx])
+        B[q] = f[m]
+    mu = B.mean(0)
+    D = B - mu
+    kk = max(0, min(int(st["bg_pca_k"]), nb - 1))
+    w = np.full(nb, 1.0 / nb)
+    b0, a0 = 0.0, 1.0
+    used = 0
+    if m.sum() > 100:
+        lam, E = np.linalg.eigh(D @ D.T)
+        lam, E = lam[::-1], E[:, ::-1]
+        ok = lam > 1e-9 * max(lam[0], 1e-30)
+        kk = min(kk, int(ok.sum()))
+        U = (E[:, :kk].T @ D) / np.sqrt(lam[:kk])[:, None] if kk else np.zeros((0, D.shape[1]))
+        A = np.vstack([mu, np.ones_like(mu), U]).T          # a x mean + b + components
+        coef, *_ = np.linalg.lstsq(A, t[m], rcond=None)
+        a0, b0, c = float(coef[0]), float(coef[1]), coef[2:]
+        alpha = E[:, :kk] @ (c / np.sqrt(lam[:kk])) if kk else np.zeros(nb)
+        w = a0 / nb + alpha - alpha.sum() / nb
+        used = kk
+    ny, nx = img.shape
+    model = np.zeros((ny, nx), np.float32)
+    masks = {j: disk_mask((ny, nx), [s[:2] for s in stars[j]], rad) for j in js}
+    for y0 in range(0, ny, 128):
+        y1 = min(y0 + 128, ny)
+        acc = np.zeros((y1 - y0, nx), np.float64)
+        for q, j in enumerate(js):
+            f = np.array(stack[j, y0:y1], dtype=np.float32)
+            f = np.where(masks[j][y0:y1] | ~np.isfinite(f), med[y0:y1], f)
+            acc += w[q] * f
+        model[y0:y1] = acc + b0
+    return model, {"fit": "pca", "k": used, "a": a0, "b": b0}
 
 
 def destripe(img: np.ndarray, exclude: np.ndarray, quads: np.ndarray) -> np.ndarray:
@@ -210,7 +412,8 @@ def _init(stack_path, shape, bad_path, quads_path, fixpix_path, cut_paths, st):
     _G["st"] = st
 
 
-def subtract_one(i: int, js: Sequence[int], stars: Sequence[List], st: Dict, stack, bad, quads, fix) -> Tuple[np.ndarray, Dict]:
+def subtract_one(i: int, js: Sequence[int], stars: Sequence[List], st: Dict, stack, bad, quads, fix,
+                 k: int = 0, med: Optional[np.ndarray] = None) -> Tuple[np.ndarray, Dict]:
     """Background-subtract, destripe and fill one coadd.
 
     Parameters
@@ -231,6 +434,10 @@ def subtract_one(i: int, js: Sequence[int], stars: Sequence[List], st: Dict, sta
         Readout quadrants.
     fix : reduce_nomic.idl.FixPix or None
         Bad-pixel filler for ``bad``.
+    k : int, default 0
+        Aperture whose cut box the background fit uses (``bg_model``).
+    med : ndarray, shape (ny, nx), optional
+        ``median_background`` of ``js``, if already made.
 
     Returns
     -------
@@ -238,7 +445,7 @@ def subtract_one(i: int, js: Sequence[int], stars: Sequence[List], st: Dict, sta
         The processed coadd.
     diag : dict
         ``resid_sigma`` (robust sigma of the subtracted coadd outside star images, before the
-        fill, ADU) and ``n_bg``.
+        fill, ADU), ``n_bg`` and ``bg_fit`` (``bg_model``'s info).
     """
     rad = float(st["star_mask_radius"])
     img = np.array(stack[i], dtype=np.float32)
@@ -251,18 +458,10 @@ def subtract_one(i: int, js: Sequence[int], stars: Sequence[List], st: Dict, sta
             m[bad] = np.nan
         sub = img - nblur(m, float(st["bg_spatial_sigma"]))
         others: List = []
+        info: Dict = {}
     else:
-        frames = []
-        others = []
-        for j in js:
-            f = np.array(stack[j], dtype=np.float32)
-            cj = [s[:2] for s in stars[j]]
-            others += cj
-            f[disk_mask(shape, cj, rad)] = np.nan
-            frames.append(f)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)
-            bg = np.nanmedian(np.stack(frames), axis=0) if len(frames) > 1 else frames[0]
+        others = [s[:2] for j in js for s in stars[j]]
+        bg, info = bg_model(i, js, k, stars, st, stack, bad, med)
         sub = img - bg
     if bad is not None:
         sub[bad] = np.nan
@@ -270,7 +469,7 @@ def subtract_one(i: int, js: Sequence[int], stars: Sequence[List], st: Dict, sta
     if st["destripe"]:
         destripe(sub, excl, quads)
     v = sub[~excl]
-    diag = {"resid_sigma": robust_sigma(v[::7]), "n_bg": len(js) if st["bg_mode"] != "spatial" else 0}
+    diag = {"resid_sigma": robust_sigma(v[::7]), "n_bg": len(js) if st["bg_mode"] != "spatial" else 0, "bg_fit": info}
     if fix is not None:
         holes = ~np.isfinite(sub) & ~(bad if bad is not None else False)
         sub = fix.apply(sub).astype(np.float32)
@@ -306,6 +505,7 @@ def _task(args) -> List[Dict]:
         row = {"idx": i, "bg": [list(js) for js in jss], "status_sides": [], "cut0": [],
                "resid_sigma_sides": [], "n_bg": [len(js) for js in jss]}
         done: Dict = {}
+        meds: Dict = {}
         saved = False
         for k, c in enumerate(_G["cuts"]):
             js = jss[k]
@@ -315,9 +515,12 @@ def _task(args) -> List[Dict]:
                 row["resid_sigma_sides"].append(float("nan"))
                 c[i] = np.nan
                 continue
-            key = tuple(js)
+            key = (tuple(js), k if st.get("bg_fit", "median") != "median" else None)
             if key not in done:
-                done[key] = subtract_one(i, js, stars, st, _G["stack"], _G["bad"], _G["quads"], _G["fix"])
+                if st["bg_mode"] != "spatial" and tuple(js) not in meds:
+                    meds[tuple(js)] = median_background(js, stars, float(st["star_mask_radius"]), _G["stack"])
+                done[key] = subtract_one(i, js, stars, st, _G["stack"], _G["bad"], _G["quads"], _G["fix"],
+                                         k=k, med=meds.get(tuple(js)))
             sub, diag = done[key]
             x, y = stars[i][k][:2]
             c[i], x0, y0 = cut(sub, x, y, r)
@@ -394,11 +597,20 @@ def run(stack_path: str, shape: Tuple[int, int, int], rows: List[Dict], stars: S
     file_k = np.array([rw["file"] for rw in rows])
     nk = int(st["n_stars"])
     good = [[w == "ok" for w in why[i]] for i in range(n)]
-    bgs = [[choose_background(i, k, t_s, file_k, good, stars, st) if st["bg_mode"] != "spatial" else []
+    nfr = np.array([int(rw.get("n_read") or rw.get("n") or 1) for rw in rows])
+    bgs = [[choose_background(i, k, t_s, file_k, good, stars, st, nfr) if st["bg_mode"] != "spatial" else []
             for k in range(nk)] for i in range(n)]
     for k in range(nk):
         nb = sum(1 for i in range(n) if good[i][k] and not bgs[i][k] and st["bg_mode"] != "spatial")
-        log(f"  background: {st['sides'][k]}: {sum(g[k] for g in good)} good images, {nb} without a background")
+        sel = [bgs[i][k] for i in range(n) if bgs[i][k]]
+        if sel:
+            fr = [sum(int(nfr[j]) for j in js) for js in sel]
+            dtm = [float(np.max(np.abs(t_s[bgs[i][k]] - t_s[i]))) / 60 for i in range(n) if bgs[i][k]]
+            log(f"  background: {st['sides'][k]}: {sum(g[k] for g in good)} good images, {nb} without a background; "
+                f"background coadds per image median {int(np.median([len(js) for js in sel]))} "
+                f"({int(np.median(fr))} frames), farthest median {np.median(dtm):.1f} min, fit {st.get('bg_fit', 'median')}")
+        else:
+            log(f"  background: {st['sides'][k]}: {sum(g[k] for g in good)} good images, {nb} without a background")
     anyg = [i for i in range(n) if any(good[i])]
     keep_full = {i: os.path.join(work, f"check_sub_{i:05d}.npy") for i in (anyg[:1] + anyg[len(anyg) // 2:len(anyg) // 2 + 1])}
     blocks = [list(range(a, min(a + 8, n))) for a in range(0, n, 8)]

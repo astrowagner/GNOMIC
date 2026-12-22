@@ -252,6 +252,51 @@ def main():
     assert w2[63] == ["missing", "missing"] and all(w == ["ok", "ok"] for w in w2[:60]), w2
     assert all(w == ["fixed", "ok"] for w in w2[64:70]) and all(w == ["ok", "ok"] for w in w2[70:]), w2[64:]
     assert [len(m) for m in m2] == [2, 2], m2
+    # background choice: a time window, a minimum in raw frames, balance before/after
+    from gnomic_reduce.background import bg_model, choose_background
+    nc = 40
+    tt = np.arange(nc) * 30.0                                   # a coadd every 30 s
+    fk = np.arange(nc) // 2                                     # two coadds per file
+    nodc = (np.arange(nc) // 10) % 2                            # nod every 10 coadds (5 min)
+    stc = [[(100.0 + 200 * nodc[q], 100.0, 500, 1000, 8.0)] for q in range(nc)]
+    gd = [[True] for _ in range(nc)]
+    nfr = np.full(nc, 100)
+    base = {"star_mask_radius": 40.0, "bg_min_gap": 1, "bg_n": 0, "bg_balance": False}
+    cb = lambda i, **kw: choose_background(i, 0, tt, fk, gd, stc, dict(base, **kw), nfr)
+    js = cb(15, bg_window_min=4.0, bg_min_frames=100)           # coadd 15 (nod 1): nod 0 coadds 7-9 and 20-23
+    assert sorted(js) == [7, 8, 9, 20, 21, 22, 23], js         # within 4 min, other nod only
+    js = cb(15, bg_window_min=1.0, bg_min_frames=1000)          # window empty -> nearest 10 coadds (1000 frames)
+    assert len(js) == 10 and set(js) <= set(range(0, 10)) | set(range(20, 30)), js
+    js = cb(2, bg_window_min=10.0, bg_min_frames=100, bg_balance=True)   # only later coadds exist: no trimming
+    assert all(tt[j] > tt[2] for j in js) and len(js) == 10, js
+    ju = cb(25, bg_window_min=6.0, bg_min_frames=100)            # within 6 min: before 13-19, after 30-37
+    jb = cb(25, bg_window_min=6.0, bg_min_frames=100, bg_balance=True)
+    assert sorted(ju) == list(range(13, 20)) + list(range(30, 38)), ju
+    assert sorted(jb) == list(range(13, 20)) + list(range(30, 37)), jb   # the far after-coadd trimmed
+    print("ok  background choice: window in minutes, minimum in raw frames when the window is short, "
+          "before/after balanced")
+    # background model: a x median + b, and PCA of a pattern that varies between coadds
+    yy2, xx2 = np.mgrid[0:300, 0:300]
+    patt = np.sin(xx2 / 17.0) * np.cos(yy2 / 23.0) * 50
+    base_img = 1000 + 0.5 * xx2
+    starimg = synthetic.gauss(300, 300, 150.0, 150.0, 8.0, 3000.0)
+    amps = np.linspace(-1, 1, 12)
+    stk = np.empty((13, 300, 300), np.float32)
+    for q, a_ in enumerate(amps):
+        stk[q] = base_img + a_ * patt + rng.normal(0, 2, (300, 300))
+    stk[12] = 1.3 * base_img + 50 + 0.7 * patt + starimg + rng.normal(0, 2, (300, 300))
+    stars_b = [[(40.0, 40.0, 500, 1000, 8.0)]] * 12 + [[(150.0, 150.0, 500, 1000, 8.0)]]
+    mst = {"star_mask_radius": 20.0, "radius": 140, "bg_fit_rin": 40.0, "bg_pca_k": 3}
+    far_px = synthetic.gauss(300, 300, 150.0, 150.0, 8.0, 1.0) < 1e-3
+    res = {}
+    for mode in ("median", "scale", "pca"):
+        mdl, info = bg_model(12, list(range(12)), 0, stars_b, dict(mst, bg_fit=mode), stk)
+        r_ = (stk[12] - mdl)[far_px & (np.hypot(xx2 - 40, yy2 - 40) > 25)]
+        res[mode] = (float(np.std(r_)), info)
+    assert abs(res["scale"][1]["a"] - 1.3) < 0.02 and abs(res["scale"][1]["b"] - 50) < 15, res["scale"]
+    assert res["pca"][0] < 4.0 < res["scale"][0] < res["median"][0], {m: v[0] for m, v in res.items()}
+    print(f"ok  background model: residual sigma median {res['median'][0]:.1f}, scale {res['scale'][0]:.1f} "
+          f"(a {res['scale'][1]['a']:.3f}), PCA {res['pca'][0]:.2f} ADU (noise 2)")
     print("ok  apertures: SX below DX by detector Y (split found at the gap); the sides nodding at "
           "different times make a nod position of their own")
 

@@ -94,7 +94,8 @@ def main(argv: List[str]) -> int:
             print(f"no such folder: {exc.filename or exc}", file=sys.stderr)
             return 2
         print(json.dumps({k: st[k] for k in ("dataset", "data_root", "folder", "kind", "target", "ut", "files",
-                                             "dark", "badpix", "coadd", "n_stars", "bg_mode", "bg_n", "bg_min_gap",
+                                             "dark", "badpix", "coadd", "n_stars", "bg_mode", "bg_window_min",
+                                             "bg_min_frames", "bg_balance", "bg_fit", "bg_n", "bg_min_gap",
                                              "radius", "prebin", "pa_source", "ra_hours", "dec_deg", "workers",
                                              "out_root")}, indent=1))
         print(f"{len(files)} files" + (f": {os.path.basename(files[0])} .. {os.path.basename(files[-1])}" if files else ""))

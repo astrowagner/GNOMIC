@@ -15,6 +15,21 @@ bad-pixel masking and destriping (``background.destripe``):
   ``--seps``, default 1 2 3 5 10 20), the nearest in time of those.
 - **Nearest N:** the per-pixel median of the N qualifying coadds nearest in time (N in
   ``--nearest``, default 1 3 5 10), at least one file away.
+- **Selection rules and fits** (``kind`` "rule"), by the reduction's own
+  ``background.choose_background`` and ``background.bg_model``, with frames counted in raw
+  frames per coadd (``n_read``):
+
+  - ``frames F``: the nearest coadds holding at least F raw frames, however far (F in
+    ``--min-frames``, default 400 1000 2000 4000).
+  - ``window W``: every qualifying coadd within W minutes, at least ``--window-min-frames``
+    (default 1000) raw frames (W in ``--windows``, default 5 10 20).
+  - ``window 10 balanced``: as ``window 10``, equal frames before and after.
+  - ``window 10 scale``, ``window 10 pca K`` (K in ``--pca-k``, default 3 10), and
+    ``window 10 balanced scale``: the same coadds, with the model fitted to the target per
+    aperture (``bg_fit``); each star is scored on its own aperture's model.
+
+Every variant can be left out with an empty list (``--seps``, ``--nearest`` and so on with no
+values). The fit variants' ``n_bg`` and ``dt_min`` describe the coadds, not the fit.
 
 Each result is scored around both star images, with every star image of the target and its
 background coadds masked within 1 FWHM except the star scored (FWHM measured on the target):
@@ -35,7 +50,8 @@ with the median time between target and background in minutes), and
 Usage
 -----
     python3 test_background_separation.py /Volumes/RAID64TB/GNOMIC/reduction/Procyon_UT20261219_f1484-1523 \\
-        [--workers 24] [--step 1] [--max-targets 400] [--seps 1 2 3 5 10 20] [--nearest 1 3 5 10]
+        [--workers 24] [--step 1] [--max-targets 100] [--seps 1 2 3 5 10 20] [--nearest 1 3 5 10]
+        [--min-frames 400 1000 2000 4000] [--windows 5 10 20] [--window-min-frames 1000] [--pca-k 3 10]
 """
 from __future__ import annotations
 
@@ -52,7 +68,7 @@ from typing import Dict, List
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from gnomic_reduce.background import destripe, disk_mask  # noqa: E402
+from gnomic_reduce.background import bg_model, choose_background, destripe, disk_mask, median_background  # noqa: E402
 from gnomic_reduce.stars import aperture_good  # noqa: E402
 from gnomic_reduce.badpix import robust_sigma  # noqa: E402
 from gnomic_reduce.config import MAX_WORKERS  # noqa: E402
@@ -103,14 +119,7 @@ def background_of(js: List[int], stars, rad: float) -> np.ndarray:
     bg : ndarray, shape (ny, nx)
         Per-pixel NaN-ignoring median (the coadd itself for one).
     """
-    fr = []
-    for j in js:
-        f = np.array(_G["stack"][j], dtype=np.float32)
-        f[disk_mask(f.shape, [s[:2] for s in stars[j]], rad)] = np.nan
-        fr.append(f)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)
-        return np.nanmedian(np.stack(fr), axis=0) if len(fr) > 1 else fr[0]
+    return median_background(js, stars, rad, _G["stack"])
 
 
 def score(sub: np.ndarray, stars_i, others, fwhm: float) -> List[Dict]:
@@ -168,37 +177,51 @@ def _task(args) -> List[Dict]:
     Parameters
     ----------
     args : tuple
-        ``(i, variants, stars, t_s, file_k, rad, destr)``: target, list of (label, kind,
-        value, js), star images per coadd, coadd times (s), file index per coadd, mask radius,
-        and whether to destripe.
+        ``(i, variants, stars, t_s, file_k, rad, destr, st)``: target, list of (label, kind,
+        value, js, fit), star images per coadd, coadd times (s), file index per coadd, mask
+        radius, whether to destripe, and the settings for ``bg_model`` (``fit`` "median",
+        "scale" or "pca K").
 
     Returns
     -------
     rows : list of dict
         One per variant and star.
     """
-    i, variants, stars, t_s, file_k, rad, destr = args
+    i, variants, stars, t_s, file_k, rad, destr, st = args
     img = np.array(_G["stack"][i], dtype=np.float32)
     bad = _G["bad"]
-    cut0 = None
     rows = []
     fwhm = None
-    for label, kind, value, js in variants:
-        sub = img - background_of(js, stars, rad)
-        if bad is not None:
-            sub[bad] = np.nan
+    meds: Dict = {}
+    for label, kind, value, js, fit in variants:
+        key = tuple(js)
+        if key not in meds:
+            meds[key] = background_of(js, stars, rad)
+        if fit == "median":
+            models = [(None, meds[key])]
+        else:
+            mode, _, kk = fit.partition(" ")
+            sf = dict(st, bg_fit=mode, bg_pca_k=int(kk or 0))
+            models = [(k, bg_model(i, js, k, stars, sf, _G["stack"], bad, meds[key])[0]) for k in range(len(stars[i]))]
         others = [s[:2] for j in js for s in stars[j]]
-        if destr:
-            destripe(sub, disk_mask(sub.shape, [s[:2] for s in stars[i]] + others, rad), _G["quads"])
-        if fwhm is None:
-            x, y = stars[i][0][:2]
-            r = 40
-            cut0 = sub[max(int(y) - r, 0):int(y) + r, max(int(x) - r, 0):int(x) + r]
-            fwhm = measure_fwhm(cut0, r_max=r) or 8.0
-        for s in score(sub, stars[i], others, fwhm):
-            rows.append(dict(s, target=i, variant=label, kind=kind, value=value, n_bg=len(js),
-                             dt_min=float(np.median(np.abs(t_s[js] - t_s[i])) / 60.0),
-                             dfile=float(np.median(np.abs(file_k[js] - file_k[i]))), fwhm=fwhm))
+        for kstar, bg in models:
+            sub = img - bg
+            if bad is not None:
+                sub[bad] = np.nan
+            if destr:
+                destripe(sub, disk_mask(sub.shape, [s[:2] for s in stars[i]] + others, rad), _G["quads"])
+            if fwhm is None:
+                x, y = stars[i][0][:2]
+                r = 40
+                cut0 = sub[max(int(y) - r, 0):int(y) + r, max(int(x) - r, 0):int(x) + r]
+                fwhm = measure_fwhm(cut0, r_max=r) or 8.0
+            for s in score(sub, stars[i], others, fwhm):
+                if kstar is not None and s["star"] != kstar:
+                    continue
+                rows.append(dict(s, target=i, variant=label, kind=kind, value=value, n_bg=len(js),
+                                 dt_min=float(np.median(np.abs(t_s[js] - t_s[i])) / 60.0),
+                                 dt_max_min=float(np.max(np.abs(t_s[js] - t_s[i])) / 60.0),
+                                 dfile=float(np.median(np.abs(file_k[js] - file_k[i]))), fwhm=fwhm))
     return rows
 
 
@@ -220,9 +243,13 @@ def main(argv: List[str]) -> int:
     ap.add_argument("--out")
     ap.add_argument("--workers", type=int, default=MAX_WORKERS)
     ap.add_argument("--step", type=int, default=1)
-    ap.add_argument("--max-targets", type=int, default=400)
-    ap.add_argument("--seps", type=int, nargs="+", default=[1, 2, 3, 5, 10, 20])
-    ap.add_argument("--nearest", type=int, nargs="+", default=[1, 3, 5, 10])
+    ap.add_argument("--max-targets", type=int, default=100)
+    ap.add_argument("--seps", type=int, nargs="*", default=[1, 2, 3, 5, 10, 20])
+    ap.add_argument("--nearest", type=int, nargs="*", default=[1, 3, 5, 10])
+    ap.add_argument("--min-frames", type=int, nargs="*", default=[400, 1000, 2000, 4000])
+    ap.add_argument("--windows", type=float, nargs="*", default=[5.0, 10.0, 20.0])
+    ap.add_argument("--window-min-frames", type=int, default=1000)
+    ap.add_argument("--pca-k", type=int, nargs="*", default=[3, 10])
     a = ap.parse_args(argv)
     work = os.path.join(a.reduction, "work")
     out = a.out or os.path.join(a.reduction, "bg_separation")
@@ -255,6 +282,14 @@ def main(argv: List[str]) -> int:
     rad = float(st["star_mask_radius"])
     sep2 = 2 * rad
     targets = [i for i in range(len(rows)) if both[i]][::a.step][:a.max_targets]
+    nfr = np.array([int(r.get("n_read") or r.get("n") or 1) for r in rows])
+    good2 = [[bool(b)] * 2 for b in both]
+    base = dict(st, bg_n=0, bg_min_gap=1, bg_balance=False, bg_fit_rin=st.get("bg_fit_rin", 80.0))
+
+    def rule(i: int, window: float, minf: int, balance: bool = False) -> List[int]:
+        """Background coadds for target i by the reduction's rule, both apertures good."""
+        return choose_background(i, 0, t_s, file_k, good2, stars, dict(base, bg_window_min=window,
+                                 bg_min_frames=minf, bg_balance=balance), nfr)
     pos = [np.array([s[:2] for s in q]) if len(q) else np.zeros((0, 2)) for q in stars]
 
     def far(i: int, j: int) -> bool:
@@ -270,12 +305,29 @@ def main(argv: List[str]) -> int:
         for s in a.seps:
             cands = [j for j in qual if abs(file_k[j] - file_k[i]) == s]
             if cands:
-                variants.append((f"sep {s}", "separation", s, [cands[0]]))
+                variants.append((f"sep {s}", "separation", s, [cands[0]], "median"))
         for n in a.nearest:
             if qual:
-                variants.append((f"nearest {n}", "nearest", n, qual[:n]))
+                variants.append((f"nearest {n}", "nearest", n, qual[:n], "median"))
+        for f in a.min_frames:
+            js = rule(i, 0.0, f)
+            if js:
+                variants.append((f"frames {f}", "rule", f, js, "median"))
+        for w in a.windows:
+            js = rule(i, w, a.window_min_frames)
+            if js:
+                variants.append((f"window {w:g}", "rule", w, js, "median"))
+        jw = rule(i, 10.0, a.window_min_frames)
+        jb = rule(i, 10.0, a.window_min_frames, True)
+        if jb:
+            variants.append(("window 10 balanced", "rule", 10, jb, "median"))
+            variants.append(("window 10 balanced scale", "rule", 10, jb, "scale"))
+        if jw:
+            variants.append(("window 10 scale", "rule", 10, jw, "scale"))
+            for kk in a.pca_k:
+                variants.append((f"window 10 pca {kk}", "rule", 10, jw, f"pca {kk}"))
         if variants:
-            tasks.append((i, variants, stars, t_s, file_k, rad, bool(st["destripe"])))
+            tasks.append((i, variants, stars, t_s, file_k, rad, bool(st["destripe"]), base))
     if not tasks:
         from collections import Counter
         nstar = Counter(len(s) for s in stars)
@@ -303,20 +355,24 @@ def main(argv: List[str]) -> int:
     for r in res:
         m = np.median(by[(r["target"], r["star"])])
         r["flux_rel"] = r["flux"] / m if m else float("nan")
-    cols = ["target", "star", "variant", "kind", "value", "n_bg", "dt_min", "dfile", "fwhm", "rms_1_5", "rms_5_15",
+    cols = ["target", "star", "variant", "kind", "value", "n_bg", "dt_min", "dt_max_min", "dfile", "fwhm", "rms_1_5", "rms_5_15",
             "rms_field", "rms_large", "flux", "flux_rel"]
     with open(os.path.join(out, names[0]), "x", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=cols)
         w.writeheader()
         w.writerows(res)
     summ = []
-    labels = [f"sep {s}" for s in a.seps] + [f"nearest {n}" for n in a.nearest]
+    seen = list(dict.fromkeys((r["kind"], r["value"], r["variant"]) for r in res))
+    kord = {"separation": 0, "nearest": 1, "rule": 2}
+    labels = [v for _, _, v in sorted(seen, key=lambda t: (kord[t[0]], t[1] if t[0] != "rule" else 0, seen.index(t)))]
     for lab in labels:
         rr = [r for r in res if r["variant"] == lab]
         if not rr:
             continue
         summ.append({"variant": lab, "kind": rr[0]["kind"], "value": rr[0]["value"],
-                     "n_targets": len({r["target"] for r in rr}), "dt_min_median": float(np.median([r["dt_min"] for r in rr])),
+                     "n_targets": len({r["target"] for r in rr}), "n_bg_median": float(np.median([r["n_bg"] for r in rr])),
+                     "dt_min_median": float(np.median([r["dt_min"] for r in rr])),
+                     "dt_max_min_median": float(np.median([r["dt_max_min"] for r in rr])),
                      "dfile_median": float(np.median([r["dfile"] for r in rr])),
                      **{f"{m}_median": float(np.nanmedian([r[m] for r in rr])) for m in
                         ("rms_1_5", "rms_5_15", "rms_field", "rms_large", "flux_rel")}})
@@ -326,7 +382,8 @@ def main(argv: List[str]) -> int:
         w.writerows(summ)
     figure(os.path.join(out, names[2]), summ, os.path.basename(os.path.normpath(a.reduction)))
     for s in summ:
-        print(f"  {s['variant']:>11}: n={s['n_targets']:4d} {s['dfile_median']:5.1f} files, {s['dt_min_median']:6.2f} min  rms 1-5 FWHM "
+        print(f"  {s['variant']:>24}: n={s['n_targets']:4d} {s['n_bg_median']:4.0f} coadds, {s['dt_min_median']:6.2f} min "
+              f"(farthest {s['dt_max_min_median']:5.2f})  rms 1-5 FWHM "
               f"{s['rms_1_5_median']:.2f}  5-15 {s['rms_5_15_median']:.2f}  field {s['rms_field_median']:.2f}  "
               f"large {s['rms_large_median']:.2f}  flux {s['flux_rel_median']:.3f}")
     print(f"done: {out}")
@@ -348,44 +405,52 @@ def figure(path: str, summ: List[Dict], name: str) -> None:
     Returns
     -------
     None
-        2 x 3 panels at page width. Top row, single background files against their distance
+        3 x 3 panels at page width. Top row, single background files against their distance
         in files (log axis, ticks at the tested separations): (a) median robust sigma at 1-5
-        and 5-15 FWHM, (b) field and 32 px block sigma, (c) median relative flux. Bottom row,
-        the same metrics for the nearest-N medians against N. Viridis colors, one per metric;
-        circles and squares, keyed.
+        and 5-15 FWHM, (b) field and 32 px block sigma, (c) median relative flux. Middle row,
+        the same metrics for the nearest-N medians against N. Bottom row, the same metrics for
+        the selection rules and fits, one labeled position per variant. Viridis colors, one
+        per metric; circles and squares, keyed. A row with no variants is left blank.
     """
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from gnomic_reduce.figures import style
     plt = style()
     if os.path.exists(path):
         raise FileExistsError(path)
-    rows_by = {"separation": [s for s in summ if s["kind"] == "separation"],
-               "nearest": [s for s in summ if s["kind"] == "nearest"]}
+    rows_by = {k: [s for s in summ if s["kind"] == k] for k in ("separation", "nearest", "rule")}
     cm = plt.get_cmap("viridis")
-    fig, axs = plt.subplots(2, 3, figsize=(7.2, 4.8), constrained_layout=True)
+    fig, axs = plt.subplots(3, 3, figsize=(7.2, 8.4), constrained_layout=True)
     mets = [([("rms_1_5_median", "1-5 FWHM", "o"), ("rms_5_15_median", "5-15 FWHM", "s")], "Residual Sigma (ADU)", "Near the Star"),
             ([("rms_field_median", "Field", "o"), ("rms_large_median", "32 px Blocks", "s")], "Residual Sigma (ADU)", "Field and Large Scale"),
             ([("flux_rel_median", "Flux Kept", "o")], "Flux / Target Median", "Star Flux")]
     for r, (kind, xlab) in enumerate((("separation", "Distance to Background File (Files)"),
-                                      ("nearest", "Nearest N Coadds of the Other Nod"))):
+                                      ("nearest", "Nearest N Coadds of the Other Nod"),
+                                      ("rule", "Selection Rule and Fit"))):
         data = rows_by[kind]
         for c, (ml, ylab, title) in enumerate(mets):
             ax = axs[r, c]
             if not data:
                 ax.set_axis_off()
                 continue
-            for k, (m, lab, mk) in enumerate(ml):
-                ax.plot([s["value"] for s in data], [s[m] for s in data], mk + "-", color=cm(0.15 + 0.6 * k), ms=4, label=lab)
-            ax.set_xscale("log")
-            ticks = [s["value"] for s in data]
-            ax.set_xticks(ticks)
-            ax.set_xticklabels([str(t) for t in ticks])
+            if kind == "rule":
+                xs = list(range(len(data)))
+                for k, (m, lab, mk) in enumerate(ml):
+                    ax.plot(xs, [s[m] for s in data], mk, color=cm(0.15 + 0.6 * k), ms=4, label=lab)
+                ax.set_xticks(xs)
+                ax.set_xticklabels([s["variant"] for s in data], rotation=60, ha="right", fontsize=6)
+            else:
+                for k, (m, lab, mk) in enumerate(ml):
+                    ax.plot([s["value"] for s in data], [s[m] for s in data], mk + "-", color=cm(0.15 + 0.6 * k), ms=4, label=lab)
+                ax.set_xscale("log")
+                ticks = [s["value"] for s in data]
+                ax.set_xticks(ticks)
+                ax.set_xticklabels([str(t) for t in ticks])
             ax.minorticks_off()
             ax.ticklabel_format(axis="y", useOffset=False)
             ax.margins(x=0.1, y=0.15)
             ax.set_xlabel(xlab)
             ax.set_ylabel(ylab)
-            ax.set_title(f"{title}, {'Single File' if kind == 'separation' else 'Median of N'}")
+            ax.set_title(f"{title}, {dict(separation='Single File', nearest='Median of N', rule='Rules')[kind]}")
             if len(ml) > 1:
                 ax.legend(fontsize=7)
     fig.suptitle(f"{name}: Background From the Other Nod", fontsize=9)

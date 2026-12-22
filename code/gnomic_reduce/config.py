@@ -63,9 +63,14 @@ GNOMIC_DEFAULTS: Dict[str, Any] = {
     "static_snr_frac": 0.5,     # ... faint: median peak S/N below this share of the aperture's median
     # background
     "bg_mode": "nod",           # "nod": other nod position(s); "spatial": smooth background only
-    "bg_n": 5,                  # coadds of the other nod(s) in the background median
+    "bg_window_min": 10.0,      # use every background coadd within this many minutes of the coadd
+    "bg_min_frames": 1000,      # ... and, if those hold fewer raw frames, the nearest in time up to this many
+    "bg_balance": False,        # equal frames before and after the coadd, where both sides have some
+    "bg_n": 0,                  # most background coadds (nearest in time kept); 0 = no limit
     "bg_min_gap": 1,            # least distance in files between a coadd and its background files
-    "bg_max_dt_min": 30.0,      # most time between a coadd and a background coadd, minutes
+    "bg_fit": "median",         # "median"; "scale": a x median + b fitted around the star; "pca": bg_pca_k components
+    "bg_pca_k": 5,              # "pca": principal components of the background coadds fitted
+    "bg_fit_rin": 80.0,         # "scale"/"pca": fit only pixels farther than this from the coadd's star images, px
     "bg_spatial_sigma": 30.0,   # "spatial" mode: Gaussian sigma of the smooth background, pixels
     "star_mask_radius": 40.0,   # star images within this radius are masked in background frames, pixels
     "destripe": True,           # subtract each readout row's median (a detector X column per quadrant)
