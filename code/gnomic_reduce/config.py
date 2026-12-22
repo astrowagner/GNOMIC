@@ -63,8 +63,9 @@ GNOMIC_DEFAULTS: Dict[str, Any] = {
     "static_snr_frac": 0.5,     # ... faint: median peak S/N below this share of the aperture's median
     # background
     "bg_mode": "nod",           # "nod": other nod position(s); "spatial": smooth background only
-    "bg_window_min": 10.0,      # use every background coadd within this many minutes of the coadd
-    "bg_min_frames": 1000,      # ... and, if those hold fewer raw frames, the nearest in time up to this many
+    "bg_window_min": 2.5,       # use every background coadd within this many minutes of the coadd
+    "bg_min_frames": 2000,      # ... and, if those hold fewer raw frames, the nearest in time up to this many
+                                # (2.5 min / 2000 frames: best median background in the Procyon UT 2026 Dec 19 test)
     "bg_balance": False,        # equal frames before and after the coadd, where both sides have some
     "bg_n": 0,                  # most background coadds (nearest in time kept); 0 = no limit
     "bg_min_gap": 1,            # least distance in files between a coadd and its background files
