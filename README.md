@@ -103,6 +103,8 @@ This needs a reduction that has finished its `stars` stage. It scores background
 
 **PCA in a box** (`--set bg_fit=pcabox`): around each nod position, the background is K principal components (`bg_pca_k`) of the opposite nod's coadds within `bg_pca_window_min` minutes (0 = the whole sequence), fitted with the stars, the unlit field and the crossed field stops masked; outside the box, the median background. Its libraries (a few GB) go to `work/pcalib_<UTC>/`. Rows of a cut on the far side of the crossed field stops (`bg_exclude_y`) are set to NaN (`cut_mask_band`).
 
+**Fake companions** (`--set inject=[[sep_px, pa_deg, contrast], ...]` with a new `out_suffix`): the finished run's coadds are copied with companions added (`gnomic_reduce/inject.py`); `--set seed_from=<suffix>` starts another run from that copy without copying it again; `measure_injection.py` measures throughput and S/N after cADI and KLIP.
+
 To see which pixels make and judge one coadd's background (the target, its background median, the fit pixels per aperture and the scored pixels), draw one figure:
 
 ```

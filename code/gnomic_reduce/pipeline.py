@@ -216,17 +216,21 @@ SEED_FILES = ("state_inventory.json", "state_coadd.json", "state_stars.json", "s
               "bad_frame.npy", "dark_frame.npy", "star_bg.npy", "allowed.npy")
 
 
-def seed_from_base(base: str, out: str, log=print) -> List[str]:
-    """Start a suffixed output folder from the unsuffixed run's coadds and stars.
+def seed_from_base(base: str, out: str, log=print, st: Optional[Dict] = None) -> List[str]:
+    """Start a suffixed output folder from another run's coadds and stars.
 
     Parameters
     ----------
     base : str
-        The unsuffixed run's output folder; its ``work`` must hold ``state_stars.json``.
+        The output folder of the run to start from (``seed_from``; by default the
+        unsuffixed run); its ``work`` must hold ``state_stars.json``.
     out : str
         The new folder; must not exist.
     log : callable, default print
         Progress output.
+    st : dict, optional
+        Settings; with ``inject``, ``coadds.f32`` is written as an injected copy
+        (``inject.build``; the base run must be finished) instead of linked.
 
     Returns
     -------
@@ -243,8 +247,15 @@ def seed_from_base(base: str, out: str, log=print) -> List[str]:
         raise FileNotFoundError(f"{bw}/state_stars.json: run the unsuffixed dataset through stars first")
     ow = os.path.join(out, "work")
     os.makedirs(ow)
-    os.symlink(os.path.abspath(os.path.join(bw, "coadds.f32")), os.path.join(ow, "coadds.f32"))
-    seeded = ["coadds.f32 (link)"]
+    if st is not None and st.get("inject"):
+        if not os.path.exists(os.path.join(bw, "state_angles.json")):
+            raise FileNotFoundError(f"{bw}/state_angles.json: finish the run to inject into first")
+        from . import inject
+        inject.build(base, ow, st["dataset"], st["sides"][:int(st["n_stars"])], st["inject"], int(st["workers"]), log)
+        seeded = ["coadds.f32 (injected copy)", "inject.json"]
+    else:
+        os.symlink(os.path.realpath(os.path.join(bw, "coadds.f32")), os.path.join(ow, "coadds.f32"))
+        seeded = ["coadds.f32 (link)"]
     for f in SEED_FILES:
         if os.path.exists(os.path.join(bw, f)):
             shutil.copy2(os.path.join(bw, f), os.path.join(ow, f))
@@ -284,7 +295,7 @@ def run(st: Dict, resume: bool = False, stop_after: Optional[str] = None, redo_f
     work = os.path.join(out, "work")
     seeded = None
     if st.get("out_suffix") and not os.path.exists(out):
-        seeded = seed_from_base(os.path.join(st["out_root"], st["dataset"]), out)
+        seeded = seed_from_base(os.path.join(st["out_root"], st["dataset"] + (st.get("seed_from") or "")), out, st=st)
     elif os.path.exists(out) and not resume:
         raise FileExistsError(f"{out} exists; use --resume to continue it, or another --set dataset=NAME")
     if os.path.exists(os.path.join(out, "summary.json")) and not redo_from:

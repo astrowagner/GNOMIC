@@ -76,6 +76,9 @@ GNOMIC_DEFAULTS: Dict[str, Any] = {
     "bg_pca_window_min": 0.0,   # "pcabox": library coadds within this many minutes of the coadd; 0 = the whole sequence
     "out_suffix": "",           # appended to the output folder's name; a new suffixed folder starts from the unsuffixed
                                 # run's coadds and stars (see pipeline.seed_from_base), so another background can be tried
+    "seed_from": "",            # suffix of the run a new suffixed folder starts from ("" = the unsuffixed run)
+    "inject": None,             # fake companions [[sep_px, pa_deg, contrast], ...] added to every coadd of a new suffixed
+                                # folder (gnomic_reduce.inject); the run it starts from must be finished (median PSFs, cuts)
     "cut_mask_band": True,      # set the rows of a cut outside its aperture's side of the crossed field stops to NaN
     "bg_exclude_y": [740, 920], # crossed field stops between the apertures (coadd-frame rows lo-hi, px; detector Y for full
                                 # frames, read off the UT 2026 Dec 19 Procyon sky): left out of background fits and scores, and
