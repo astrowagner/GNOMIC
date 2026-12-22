@@ -7,8 +7,8 @@ aperture images are good (``stars.aperture_good``); it writes nothing there.
 
 Only coadds with both apertures good take part, as targets and as backgrounds, and a background
 coadd qualifies only when none of its star images lies within 2 x ``star_mask_radius`` of any of
-the target's (the other nod). For each target coadd (every ``--step``-th, at most
-``--max-targets``), the background is made in two ways, each followed by the reduction's own
+the target's (the other nod). Targets are every ``--step``-th such coadd; when there are more
+than ``--max-targets``, that many are taken evenly spaced over the sequence. The background is made in two ways, each followed by the reduction's own
 bad-pixel masking and destriping (``background.destripe``):
 
 - **Single file, by separation:** a qualifying coadd whose file is exactly s files away (s in
@@ -39,8 +39,14 @@ background coadds masked within 1 FWHM except the star scored (FWHM measured on 
 - ``rms_field``: robust sigma of the whole frame outside every star image, ADU.
 - ``rms_large``: standard deviation of the 32 x 32 px block medians outside the stars (large-
   scale structure), ADU.
+- ``rms_cut``: robust sigma from 1 FWHM out to ``radius`` (the cut the products keep), ADU.
 - ``flux``: sum within 1 FWHM of the star, ADU; ``flux_rel`` is its ratio to the target's median
   flux over every background tried.
+- ``fit_a``, ``fit_b``: the fit's scale and offset (``scale`` and ``pca``; NaN for medians).
+
+The fits use only the lit field away from its edges (``background.fit_region``, of the median
+of 21 coadds spread over the sequence), as the reduction does; the map is written to
+``fit_region.npy`` in ``--out``.
 
 Outputs (in ``--out``, default ``<reduction>/bg_separation``): ``bg_separation_rows.csv`` (one
 row per target, star and background), ``bg_separation_summary.csv`` (medians per background,
@@ -68,7 +74,7 @@ from typing import Dict, List
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from gnomic_reduce.background import bg_model, choose_background, destripe, disk_mask, median_background  # noqa: E402
+from gnomic_reduce.background import bg_model, choose_background, destripe, disk_mask, fit_region, median_background  # noqa: E402
 from gnomic_reduce.stars import aperture_good  # noqa: E402
 from gnomic_reduce.badpix import robust_sigma  # noqa: E402
 from gnomic_reduce.config import MAX_WORKERS  # noqa: E402
@@ -78,7 +84,7 @@ from gnomic_reduce.products import measure_fwhm  # noqa: E402
 _G: Dict = {}
 
 
-def _init(work: str, shape, bad_path: str, quads_sl):
+def _init(work: str, shape, bad_path: str, quads_sl, region_path: str = ""):
     """Open the coadds and maps once per worker.
 
     Parameters
@@ -91,6 +97,8 @@ def _init(work: str, shape, bad_path: str, quads_sl):
         Bad-pixel map (``.npy``) or "".
     quads_sl : tuple
         Slices of the quadrant map that give the frame.
+    region_path : str, default ""
+        ``background.fit_region`` map (``.npy``) or "".
 
     Returns
     -------
@@ -100,6 +108,7 @@ def _init(work: str, shape, bad_path: str, quads_sl):
     _G["stack"] = np.memmap(os.path.join(work, "coadds.f32"), np.float32, "r", shape=tuple(shape))
     _G["bad"] = np.load(bad_path) if bad_path else None
     _G["quads"] = quadrant_map()[quads_sl]
+    _G["region"] = np.load(region_path) if region_path else None
 
 
 def background_of(js: List[int], stars, rad: float) -> np.ndarray:
@@ -122,7 +131,7 @@ def background_of(js: List[int], stars, rad: float) -> np.ndarray:
     return median_background(js, stars, rad, _G["stack"])
 
 
-def score(sub: np.ndarray, stars_i, others, fwhm: float) -> List[Dict]:
+def score(sub: np.ndarray, stars_i, others, fwhm: float, radius: float = 200.0) -> List[Dict]:
     """Score one background-subtracted coadd around each of its star images.
 
     Parameters
@@ -135,12 +144,14 @@ def score(sub: np.ndarray, stars_i, others, fwhm: float) -> List[Dict]:
         The background coadds' star positions.
     fwhm : float
         FWHM, pixels.
+    radius : float, default 200
+        Cut radius, pixels (``rms_cut``).
 
     Returns
     -------
     rows : list of dict
-        Per star: ``star`` (index), ``rms_1_5``, ``rms_5_15``, ``rms_field``, ``rms_large``,
-        ``flux``.
+        Per star: ``star`` (index), ``rms_1_5``, ``rms_5_15``, ``rms_cut``, ``rms_field``,
+        ``rms_large``, ``flux``.
     """
     ny, nx = sub.shape
     allstars = [s[:2] for s in stars_i] + list(others)
@@ -156,7 +167,7 @@ def score(sub: np.ndarray, stars_i, others, fwhm: float) -> List[Dict]:
     rms_large = float(np.nanstd(bm)) if np.isfinite(bm).sum() > 3 else float("nan")
     for k, s in enumerate(stars_i):
         x, y = s[:2]
-        r0 = int(15 * fwhm) + 2
+        r0 = int(max(15 * fwhm, radius)) + 2
         ya, yb, xa, xb = max(int(y) - r0, 0), min(int(y) + r0 + 1, ny), max(int(x) - r0, 0), min(int(x) + r0 + 1, nx)
         box = sub[ya:yb, xa:xb]
         dy, dx = np.mgrid[ya:yb, xa:xb]
@@ -166,7 +177,9 @@ def score(sub: np.ndarray, stars_i, others, fwhm: float) -> List[Dict]:
         a1 = ok & (rr >= fwhm) & (rr < 5 * fwhm)
         a2 = ok & (rr >= 5 * fwhm) & (rr < 15 * fwhm)
         ap = np.isfinite(box) & (rr < fwhm)
+        ac = ok & (rr >= fwhm) & (rr < radius)
         out.append({"star": k, "rms_1_5": robust_sigma(box[a1]), "rms_5_15": robust_sigma(box[a2]),
+                    "rms_cut": robust_sigma(box[ac]),
                     "rms_field": rms_field, "rms_large": rms_large, "flux": float(np.nansum(box[ap]))})
     return out
 
@@ -198,13 +211,14 @@ def _task(args) -> List[Dict]:
         if key not in meds:
             meds[key] = background_of(js, stars, rad)
         if fit == "median":
-            models = [(None, meds[key])]
+            models = [(None, meds[key], {})]
         else:
             mode, _, kk = fit.partition(" ")
             sf = dict(st, bg_fit=mode, bg_pca_k=int(kk or 0))
-            models = [(k, bg_model(i, js, k, stars, sf, _G["stack"], bad, meds[key])[0]) for k in range(len(stars[i]))]
+            models = [(k, *bg_model(i, js, k, stars, sf, _G["stack"], bad, meds[key], _G["region"]))
+                      for k in range(len(stars[i]))]
         others = [s[:2] for j in js for s in stars[j]]
-        for kstar, bg in models:
+        for kstar, bg, info in models:
             sub = img - bg
             if bad is not None:
                 sub[bad] = np.nan
@@ -215,13 +229,14 @@ def _task(args) -> List[Dict]:
                 r = 40
                 cut0 = sub[max(int(y) - r, 0):int(y) + r, max(int(x) - r, 0):int(x) + r]
                 fwhm = measure_fwhm(cut0, r_max=r) or 8.0
-            for s in score(sub, stars[i], others, fwhm):
+            for s in score(sub, stars[i], others, fwhm, float(st["radius"])):
                 if kstar is not None and s["star"] != kstar:
                     continue
                 rows.append(dict(s, target=i, variant=label, kind=kind, value=value, n_bg=len(js),
                                  dt_min=float(np.median(np.abs(t_s[js] - t_s[i])) / 60.0),
                                  dt_max_min=float(np.max(np.abs(t_s[js] - t_s[i])) / 60.0),
-                                 dfile=float(np.median(np.abs(file_k[js] - file_k[i]))), fwhm=fwhm))
+                                 dfile=float(np.median(np.abs(file_k[js] - file_k[i]))), fwhm=fwhm,
+                                 fit_a=float(info.get("a", np.nan)), fit_b=float(info.get("b", np.nan))))
     return rows
 
 
@@ -257,7 +272,7 @@ def main(argv: List[str]) -> int:
     if not all(os.path.exists(p) for p in need):
         print(f"{work}: run reduce-gnomic with --stop-after stars first", file=sys.stderr)
         return 2
-    names = ["bg_separation_rows.csv", "bg_separation_summary.csv", "bg_separation.png"]
+    names = ["bg_separation_rows.csv", "bg_separation_summary.csv", "bg_separation.png", "fit_region.npy"]
     os.makedirs(out, exist_ok=True)
     if any(os.path.exists(os.path.join(out, n)) for n in names):
         print(f"outputs exist in {out}; nothing written", file=sys.stderr)
@@ -281,7 +296,10 @@ def main(argv: List[str]) -> int:
     file_k = np.array([r["file"] for r in rows])
     rad = float(st["star_mask_radius"])
     sep2 = 2 * rad
-    targets = [i for i in range(len(rows)) if both[i]][::a.step][:a.max_targets]
+    cand = [i for i in range(len(rows)) if both[i]][::a.step]
+    if len(cand) > a.max_targets:
+        cand = [cand[q] for q in np.unique(np.linspace(0, len(cand) - 1, a.max_targets).astype(int))]
+    targets = cand
     nfr = np.array([int(r.get("n_read") or r.get("n") or 1) for r in rows])
     good2 = [[bool(b)] * 2 for b in both]
     base = dict(st, bg_n=0, bg_min_gap=1, bg_balance=False, bg_fit_rin=st.get("bg_fit_rin", 80.0))
@@ -340,10 +358,17 @@ def main(argv: List[str]) -> int:
         return 2
     print(f"{len(tasks)} targets, {sum(len(t[1]) for t in tasks)} backgrounds; {a.workers} workers", flush=True)
     bad_path = os.path.join(work, "bad_frame.npy")
+    region_path = ""
+    if any(v[4] != "median" for t in tasks for v in t[1]):
+        region_path = os.path.join(out, "fit_region.npy")
+        reg = fit_region(np.memmap(os.path.join(work, "coadds.f32"), np.float32, "r", shape=shape), st)
+        with open(region_path, "xb") as fh:
+            np.save(fh, reg)
+        print(f"fit region (lit field away from its edges): {100 * reg.mean():.1f}% of the frame", flush=True)
     ctx = mp.get_context("spawn")
     res: List[Dict] = []
     with ProcessPoolExecutor(max_workers=max(1, min(a.workers, MAX_WORKERS, len(tasks))), mp_context=ctx,
-                             initializer=_init, initargs=(work, shape, bad_path if os.path.exists(bad_path) else "", quads_sl)) as ex:
+                             initializer=_init, initargs=(work, shape, bad_path if os.path.exists(bad_path) else "", quads_sl, region_path)) as ex:
         for k, rr in enumerate(ex.map(_task, tasks), 1):
             res.extend(rr)
             if k % 20 == 0 or k == len(tasks):
@@ -356,12 +381,13 @@ def main(argv: List[str]) -> int:
         m = np.median(by[(r["target"], r["star"])])
         r["flux_rel"] = r["flux"] / m if m else float("nan")
     cols = ["target", "star", "variant", "kind", "value", "n_bg", "dt_min", "dt_max_min", "dfile", "fwhm", "rms_1_5", "rms_5_15",
-            "rms_field", "rms_large", "flux", "flux_rel"]
+            "rms_cut", "rms_field", "rms_large", "flux", "flux_rel", "fit_a", "fit_b"]
     with open(os.path.join(out, names[0]), "x", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=cols)
         w.writeheader()
         w.writerows(res)
     summ = []
+    warnings.simplefilter("ignore", RuntimeWarning)       # all-NaN fit_a/fit_b of median variants
     seen = list(dict.fromkeys((r["kind"], r["value"], r["variant"]) for r in res))
     kord = {"separation": 0, "nearest": 1, "rule": 2}
     labels = [v for _, _, v in sorted(seen, key=lambda t: (kord[t[0]], t[1] if t[0] != "rule" else 0, seen.index(t)))]
@@ -375,7 +401,7 @@ def main(argv: List[str]) -> int:
                      "dt_max_min_median": float(np.median([r["dt_max_min"] for r in rr])),
                      "dfile_median": float(np.median([r["dfile"] for r in rr])),
                      **{f"{m}_median": float(np.nanmedian([r[m] for r in rr])) for m in
-                        ("rms_1_5", "rms_5_15", "rms_field", "rms_large", "flux_rel")}})
+                        ("rms_1_5", "rms_5_15", "rms_cut", "rms_field", "rms_large", "flux_rel", "fit_a", "fit_b")}})
     with open(os.path.join(out, names[1]), "x", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=list(summ[0]))
         w.writeheader()
@@ -384,8 +410,9 @@ def main(argv: List[str]) -> int:
     for s in summ:
         print(f"  {s['variant']:>24}: n={s['n_targets']:4d} {s['n_bg_median']:4.0f} coadds, {s['dt_min_median']:6.2f} min "
               f"(farthest {s['dt_max_min_median']:5.2f})  rms 1-5 FWHM "
-              f"{s['rms_1_5_median']:.2f}  5-15 {s['rms_5_15_median']:.2f}  field {s['rms_field_median']:.2f}  "
-              f"large {s['rms_large_median']:.2f}  flux {s['flux_rel_median']:.3f}")
+              f"{s['rms_1_5_median']:.2f}  5-15 {s['rms_5_15_median']:.2f}  cut {s['rms_cut_median']:.2f}  field {s['rms_field_median']:.2f}  "
+              f"large {s['rms_large_median']:.2f}  flux {s['flux_rel_median']:.3f}"
+              + (f"  a {s['fit_a_median']:.4f} b {s['fit_b_median']:.1f}" if np.isfinite(s['fit_a_median']) else ""))
     print(f"done: {out}")
     return 0
 
@@ -407,10 +434,10 @@ def figure(path: str, summ: List[Dict], name: str) -> None:
     None
         3 x 3 panels at page width. Top row, single background files against their distance
         in files (log axis, ticks at the tested separations): (a) median robust sigma at 1-5
-        and 5-15 FWHM, (b) field and 32 px block sigma, (c) median relative flux. Middle row,
+        FWHM, 5-15 FWHM and over the cut, (b) field and 32 px block sigma, (c) median relative flux. Middle row,
         the same metrics for the nearest-N medians against N. Bottom row, the same metrics for
         the selection rules and fits, one labeled position per variant. Viridis colors, one
-        per metric; circles and squares, keyed. A row with no variants is left blank.
+        per metric; circles, squares and triangles, keyed in the top row. A row with no variants is left blank.
     """
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from gnomic_reduce.figures import style
@@ -420,7 +447,8 @@ def figure(path: str, summ: List[Dict], name: str) -> None:
     rows_by = {k: [s for s in summ if s["kind"] == k] for k in ("separation", "nearest", "rule")}
     cm = plt.get_cmap("viridis")
     fig, axs = plt.subplots(3, 3, figsize=(7.2, 8.4), constrained_layout=True)
-    mets = [([("rms_1_5_median", "1-5 FWHM", "o"), ("rms_5_15_median", "5-15 FWHM", "s")], "Residual Sigma (ADU)", "Near the Star"),
+    mets = [([("rms_1_5_median", "1-5 FWHM", "o"), ("rms_5_15_median", "5-15 FWHM", "s"), ("rms_cut_median", "Cut", "^")],
+             "Residual Sigma (ADU)", "Near the Star"),
             ([("rms_field_median", "Field", "o"), ("rms_large_median", "32 px Blocks", "s")], "Residual Sigma (ADU)", "Field and Large Scale"),
             ([("flux_rel_median", "Flux Kept", "o")], "Flux / Target Median", "Star Flux")]
     for r, (kind, xlab) in enumerate((("separation", "Distance to Background File (Files)"),
@@ -435,12 +463,12 @@ def figure(path: str, summ: List[Dict], name: str) -> None:
             if kind == "rule":
                 xs = list(range(len(data)))
                 for k, (m, lab, mk) in enumerate(ml):
-                    ax.plot(xs, [s[m] for s in data], mk, color=cm(0.15 + 0.6 * k), ms=4, label=lab)
+                    ax.plot(xs, [s[m] for s in data], mk, color=cm(0.15 + 0.35 * k), ms=4, label=lab)
                 ax.set_xticks(xs)
                 ax.set_xticklabels([s["variant"] for s in data], rotation=60, ha="right", fontsize=6)
             else:
                 for k, (m, lab, mk) in enumerate(ml):
-                    ax.plot([s["value"] for s in data], [s[m] for s in data], mk + "-", color=cm(0.15 + 0.6 * k), ms=4, label=lab)
+                    ax.plot([s["value"] for s in data], [s[m] for s in data], mk + "-", color=cm(0.15 + 0.35 * k), ms=4, label=lab)
                 ax.set_xscale("log")
                 ticks = [s["value"] for s in data]
                 ax.set_xticks(ticks)
@@ -451,7 +479,7 @@ def figure(path: str, summ: List[Dict], name: str) -> None:
             ax.set_xlabel(xlab)
             ax.set_ylabel(ylab)
             ax.set_title(f"{title}, {dict(separation='Single File', nearest='Median of N', rule='Rules')[kind]}")
-            if len(ml) > 1:
+            if len(ml) > 1 and r == 0:          # same metrics in every row: keyed once, in the top row
                 ax.legend(fontsize=7)
     fig.suptitle(f"{name}: Background From the Other Nod", fontsize=9)
     fig.savefig(path)

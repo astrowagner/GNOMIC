@@ -14,7 +14,8 @@ coadd and good aperture:
    masked (NaN) within ``star_mask_radius``. The model (``bg_model``) is their per-pixel median
    (``bg_fit = "median"``); or a x median + b (``"scale"``); or a x their mean + b plus their
    first ``bg_pca_k`` principal components (``"pca"``), the last two fitted to this coadd over
-   the aperture's cut, beyond ``bg_fit_rin`` from its star images. A median model is shared by
+   the aperture's cut, beyond ``bg_fit_rin`` from its star images and inside the lit field
+   away from its edges (``fit_region``). A median model is shared by
    the apertures that get the same background coadds. ``bg_mode = "spatial"`` (no nods): the coadd blurred with a Gaussian of
    sigma ``bg_spatial_sigma``, its stars masked, by normalized convolution.
 2. **Destriping** (``destripe``): a detector X column within one quadrant is one row as read
@@ -216,8 +217,33 @@ def _fit_region(shape: Tuple[int, int], x: float, y: float, r: int, centers, rin
     return sy, sx, far
 
 
+def fit_region(stack, st: Dict, nsample: int = 21) -> np.ndarray:
+    """Where the background fit may look: the lit field, away from the field stop's edges.
+
+    Parameters
+    ----------
+    stack : ndarray, shape (n, ny, nx)
+        Coadds (memory map).
+    st : dict
+        Settings ``field_frac`` and ``field_margin`` (``stars.allowed_region``).
+    nsample : int, default 21
+        Coadds, evenly spaced over the sequence, whose median shows the field.
+
+    Returns
+    -------
+    region : ndarray of bool, shape (ny, nx)
+        ``stars.allowed_region`` of their median, without ``star_guess``.
+    """
+    from .stars import allowed_region
+    n = stack.shape[0]
+    idx = np.unique(np.linspace(0, n - 1, min(nsample, n)).astype(int))
+    med = median_background(list(idx), [[] for _ in range(n)], 0.0, stack)
+    return allowed_region(med, dict(st, star_guess=None))
+
+
 def bg_model(i: int, js: Sequence[int], k: int, stars: Sequence[List], st: Dict, stack,
-             bad: Optional[np.ndarray] = None, med: Optional[np.ndarray] = None) -> Tuple[np.ndarray, Dict]:
+             bad: Optional[np.ndarray] = None, med: Optional[np.ndarray] = None,
+             region: Optional[np.ndarray] = None) -> Tuple[np.ndarray, Dict]:
     """Background model of one coadd's aperture from its background coadds.
 
     Parameters
@@ -238,6 +264,9 @@ def bg_model(i: int, js: Sequence[int], k: int, stars: Sequence[List], st: Dict,
         Bad pixels, left out of the fit.
     med : ndarray, shape (ny, nx), optional
         ``median_background`` of ``js``, if already made.
+    region : ndarray of bool, shape (ny, nx), optional
+        Pixels the fit may use (``fit_region``: the lit field away from its edges); default
+        all.
 
     Returns
     -------
@@ -265,6 +294,8 @@ def bg_model(i: int, js: Sequence[int], k: int, stars: Sequence[List], st: Dict,
     m = far & np.isfinite(t) & np.isfinite(med[sy, sx])
     if bad is not None:
         m &= ~bad[sy, sx]
+    if region is not None:
+        m &= region[sy, sx]
     if mode == "scale":
         a, b = 1.0, 0.0
         if m.sum() > 100:
@@ -379,7 +410,7 @@ def cut(img: np.ndarray, x: float, y: float, r: int) -> Tuple[np.ndarray, int, i
     return out, x0, y0
 
 
-def _init(stack_path, shape, bad_path, quads_path, fixpix_path, cut_paths, st):
+def _init(stack_path, shape, bad_path, quads_path, fixpix_path, cut_paths, st, region_path=""):
     """Open the shared inputs once per worker process.
 
     Parameters
@@ -394,6 +425,8 @@ def _init(stack_path, shape, bad_path, quads_path, fixpix_path, cut_paths, st):
         One cut memmap per aperture, each float32 (n, 2 radius, 2 radius).
     st : dict
         Settings.
+    region_path : str, default ""
+        ``fit_region`` map (``.npy``), or "" for none.
 
     Returns
     -------
@@ -401,6 +434,7 @@ def _init(stack_path, shape, bad_path, quads_path, fixpix_path, cut_paths, st):
         Fills the module's ``_G``.
     """
     r = int(st["radius"])
+    _G["region"] = np.load(region_path) if region_path else None
     _G["stack"] = np.memmap(stack_path, np.float32, "r", shape=tuple(shape))
     _G["bad"] = np.load(bad_path) if bad_path else None
     _G["quads"] = np.load(quads_path)
@@ -413,7 +447,7 @@ def _init(stack_path, shape, bad_path, quads_path, fixpix_path, cut_paths, st):
 
 
 def subtract_one(i: int, js: Sequence[int], stars: Sequence[List], st: Dict, stack, bad, quads, fix,
-                 k: int = 0, med: Optional[np.ndarray] = None) -> Tuple[np.ndarray, Dict]:
+                 k: int = 0, med: Optional[np.ndarray] = None, region: Optional[np.ndarray] = None) -> Tuple[np.ndarray, Dict]:
     """Background-subtract, destripe and fill one coadd.
 
     Parameters
@@ -438,6 +472,8 @@ def subtract_one(i: int, js: Sequence[int], stars: Sequence[List], st: Dict, sta
         Aperture whose cut box the background fit uses (``bg_model``).
     med : ndarray, shape (ny, nx), optional
         ``median_background`` of ``js``, if already made.
+    region : ndarray of bool, shape (ny, nx), optional
+        Pixels the background fit may use (``bg_model``).
 
     Returns
     -------
@@ -461,7 +497,7 @@ def subtract_one(i: int, js: Sequence[int], stars: Sequence[List], st: Dict, sta
         info: Dict = {}
     else:
         others = [s[:2] for j in js for s in stars[j]]
-        bg, info = bg_model(i, js, k, stars, st, stack, bad, med)
+        bg, info = bg_model(i, js, k, stars, st, stack, bad, med, region)
         sub = img - bg
     if bad is not None:
         sub[bad] = np.nan
@@ -520,7 +556,7 @@ def _task(args) -> List[Dict]:
                 if st["bg_mode"] != "spatial" and tuple(js) not in meds:
                     meds[tuple(js)] = median_background(js, stars, float(st["star_mask_radius"]), _G["stack"])
                 done[key] = subtract_one(i, js, stars, st, _G["stack"], _G["bad"], _G["quads"], _G["fix"],
-                                         k=k, med=meds.get(tuple(js)))
+                                         k=k, med=meds.get(tuple(js)), region=_G.get("region"))
             sub, diag = done[key]
             x, y = stars[i][k][:2]
             c[i], x0, y0 = cut(sub, x, y, r)
@@ -563,7 +599,8 @@ def run(stack_path: str, shape: Tuple[int, int, int], rows: List[Dict], stars: S
     st : dict
         Settings, ``sides`` and ``workers`` among them.
     work : str
-        Work folder: ``cut_<side>.f32`` memmaps, ``fixpix.pkl``, ``check_sub_<idx>.npy``.
+        Work folder: ``cut_<side>.f32`` memmaps, ``fixpix.pkl``, ``check_sub_<idx>.npy`` and,
+        with a fitted background, ``fit_region.npy``.
     log : callable, default print
         Progress output.
 
@@ -593,6 +630,12 @@ def run(stack_path: str, shape: Tuple[int, int, int], rows: List[Dict], stars: S
                 pickle.dump(FixPix((~bad).astype(np.uint8)), fh, protocol=pickle.HIGHEST_PROTOCOL)
     quads_path = os.path.join(work, "quads.npy")
     np.save(quads_path, quads)
+    region_path = ""
+    if st["bg_mode"] != "spatial" and st.get("bg_fit", "median") != "median":
+        region_path = os.path.join(work, "fit_region.npy")
+        reg = fit_region(np.memmap(stack_path, np.float32, "r", shape=tuple(shape)), st)
+        np.save(region_path, reg)
+        log(f"  background: fit region (lit field away from its edges) {100 * reg.mean():.1f}% of the frame")
     t_s = np.array([rw["t_mid_s"] for rw in rows])
     file_k = np.array([rw["file"] for rw in rows])
     nk = int(st["n_stars"])
@@ -619,7 +662,7 @@ def run(stack_path: str, shape: Tuple[int, int, int], rows: List[Dict], stars: S
     ctx = mp.get_context("spawn")
     with ProcessPoolExecutor(max_workers=max(1, min(st["workers"], len(tasks))), mp_context=ctx,
                              initializer=_init,
-                             initargs=(stack_path, shape, bad_path, quads_path, fixpix_path, cut_paths, st)) as ex:
+                             initargs=(stack_path, shape, bad_path, quads_path, fixpix_path, cut_paths, st, region_path)) as ex:
         for j, res in enumerate(ex.map(_task, tasks), 1):
             for d in res:
                 diag[d["idx"]] = d
