@@ -44,9 +44,10 @@ background coadds masked within 1 FWHM except the star scored (FWHM measured on 
   flux over every background tried.
 - ``fit_a``, ``fit_b``: the fit's scale and offset (``scale`` and ``pca``; NaN for medians).
 
-The fits use only the lit field away from its edges (``background.fit_region``, of the median
-of 21 coadds spread over the sequence), as the reduction does; the map is written to
-``fit_region.npy`` in ``--out``.
+The sigmas are measured only in the lit field away from its edges (``background.fit_region``,
+of the median of 21 coadds spread over the sequence), and the fits use only those pixels too, as
+the reduction does; the map is written to ``fit_region.npy`` in ``--out``. Off the lit field a
+fitted offset b would show as residual that says nothing about the sky.
 
 Outputs (in ``--out``, default ``<reduction>/bg_separation``): ``bg_separation_rows.csv`` (one
 row per target, star and background), ``bg_separation_summary.csv`` (medians per background,
@@ -131,7 +132,8 @@ def background_of(js: List[int], stars, rad: float) -> np.ndarray:
     return median_background(js, stars, rad, _G["stack"])
 
 
-def score(sub: np.ndarray, stars_i, others, fwhm: float, radius: float = 200.0) -> List[Dict]:
+def score(sub: np.ndarray, stars_i, others, fwhm: float, radius: float = 200.0,
+          lit: np.ndarray = None) -> List[Dict]:
     """Score one background-subtracted coadd around each of its star images.
 
     Parameters
@@ -146,6 +148,9 @@ def score(sub: np.ndarray, stars_i, others, fwhm: float, radius: float = 200.0) 
         FWHM, pixels.
     radius : float, default 200
         Cut radius, pixels (``rms_cut``).
+    lit : ndarray of bool, shape (ny, nx), optional
+        Pixels that the sigmas may use (``background.fit_region``: the lit field away from its
+        edges); default all. The flux is summed regardless.
 
     Returns
     -------
@@ -157,6 +162,8 @@ def score(sub: np.ndarray, stars_i, others, fwhm: float, radius: float = 200.0) 
     allstars = [s[:2] for s in stars_i] + list(others)
     out = []
     field_mask = disk_mask(sub.shape, allstars, 5 * fwhm)
+    if lit is not None:
+        field_mask = field_mask | ~lit
     fv = sub[~field_mask & np.isfinite(sub)]
     rms_field = robust_sigma(fv[::3])
     b = 32
@@ -174,6 +181,8 @@ def score(sub: np.ndarray, stars_i, others, fwhm: float, radius: float = 200.0) 
         rr = np.hypot(dx - x, dy - y)
         other = disk_mask(sub.shape, [p for j, p in enumerate(allstars) if j != k], fwhm)[ya:yb, xa:xb]
         ok = np.isfinite(box) & ~other
+        if lit is not None:
+            ok &= lit[ya:yb, xa:xb]
         a1 = ok & (rr >= fwhm) & (rr < 5 * fwhm)
         a2 = ok & (rr >= 5 * fwhm) & (rr < 15 * fwhm)
         ap = np.isfinite(box) & (rr < fwhm)
@@ -229,7 +238,7 @@ def _task(args) -> List[Dict]:
                 r = 40
                 cut0 = sub[max(int(y) - r, 0):int(y) + r, max(int(x) - r, 0):int(x) + r]
                 fwhm = measure_fwhm(cut0, r_max=r) or 8.0
-            for s in score(sub, stars[i], others, fwhm, float(st["radius"])):
+            for s in score(sub, stars[i], others, fwhm, float(st["radius"]), _G["region"]):
                 if kstar is not None and s["star"] != kstar:
                     continue
                 rows.append(dict(s, target=i, variant=label, kind=kind, value=value, n_bg=len(js),
@@ -358,13 +367,11 @@ def main(argv: List[str]) -> int:
         return 2
     print(f"{len(tasks)} targets, {sum(len(t[1]) for t in tasks)} backgrounds; {a.workers} workers", flush=True)
     bad_path = os.path.join(work, "bad_frame.npy")
-    region_path = ""
-    if any(v[4] != "median" for t in tasks for v in t[1]):
-        region_path = os.path.join(out, "fit_region.npy")
-        reg = fit_region(np.memmap(os.path.join(work, "coadds.f32"), np.float32, "r", shape=shape), st)
-        with open(region_path, "xb") as fh:
-            np.save(fh, reg)
-        print(f"fit region (lit field away from its edges): {100 * reg.mean():.1f}% of the frame", flush=True)
+    region_path = os.path.join(out, "fit_region.npy")
+    reg = fit_region(np.memmap(os.path.join(work, "coadds.f32"), np.float32, "r", shape=shape), st)
+    with open(region_path, "xb") as fh:
+        np.save(fh, reg)
+    print(f"lit field away from its edges (scores and fits): {100 * reg.mean():.1f}% of the frame", flush=True)
     ctx = mp.get_context("spawn")
     res: List[Dict] = []
     with ProcessPoolExecutor(max_workers=max(1, min(a.workers, MAX_WORKERS, len(tasks))), mp_context=ctx,
