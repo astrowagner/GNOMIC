@@ -64,12 +64,32 @@ def computed_angles(times_iso: Sequence[str], ra_hours: float, dec_deg: float, l
     pa : list of float
         Degrees, ``atan2(sin HA, cos(dec) tan(lat) - sin(dec) cos HA)`` with HA from the local
         mean sidereal time (``reduce_nomic.combine.parallactic_angles``).
+
+    Notes
+    -----
+    When astropy's IERS table does not reach the dates (no recent download), the times are
+    taken with UT1 = UTC (``iers_degraded_accuracy`` "silent"); ``UT1_SOURCE`` then reads
+    "assumed UT1 = UTC". |UT1 - UTC| < 0.9 s, so the hour angle is off by under 0.004 deg and
+    the angle by about as much times dPA/dHA (under 0.01 deg away from transit at small zenith
+    distance). ``check_angles.py`` compares computed angles with LBT_PARA.
     """
+    global UT1_SOURCE
     states = []
     for s in times_iso:
         t = parse_time(s)
         states.append(SimpleNamespace(date=t.strftime("%Y-%m-%d"), time_end=t.strftime("%H:%M:%S.%f")))
-    return parallactic_angles(states, float(ra_hours), float(dec_deg), lat, lng)
+    from astropy.utils import iers
+    try:
+        out = parallactic_angles(states, float(ra_hours), float(dec_deg), lat, lng)
+        UT1_SOURCE = "IERS"
+    except iers.IERSRangeError:
+        with iers.conf.set_temp("iers_degraded_accuracy", "silent"):
+            out = parallactic_angles(states, float(ra_hours), float(dec_deg), lat, lng)
+        UT1_SOURCE = "assumed UT1 = UTC (IERS table does not reach these dates)"
+    return out
+
+
+UT1_SOURCE = "not computed"
 
 
 def assign(rows: List[Dict], st: Dict) -> Dict:
@@ -110,6 +130,8 @@ def assign(rows: List[Dict], st: Dict) -> Dict:
     from collections import Counter
     cnt = Counter(r["angle_src"] for r in rows)
     out = {"n_header": cnt.get("header", 0), "n_computed": cnt.get("computed", 0), "n_none": cnt.get("none", 0)}
+    if have_coords:
+        out["ut1"] = UT1_SOURCE
     if diffs:
         d = np.array(diffs)
         out["header_minus_computed"] = {"median": float(np.median(d)), "max_abs": float(np.max(np.abs(d))), "n": int(d.size)}
