@@ -68,7 +68,8 @@ def computed_angles(times_iso: Sequence[str], ra_hours: float, dec_deg: float, l
     Notes
     -----
     When astropy's IERS table does not reach the dates (no recent download), the times are
-    taken with UT1 = UTC (``iers_degraded_accuracy`` "silent"); ``UT1_SOURCE`` then reads
+    taken with UT1 = UTC (``iers_degraded_accuracy`` "ignore", or "silent" or "warn" in older
+    astropy); ``UT1_SOURCE`` then reads
     "assumed UT1 = UTC". |UT1 - UTC| < 0.9 s, so the hour angle is off by under 0.004 deg and
     the angle by about as much times dPA/dHA (under 0.01 deg away from transit at small zenith
     distance). ``check_angles.py`` compares computed angles with LBT_PARA.
@@ -83,8 +84,16 @@ def computed_angles(times_iso: Sequence[str], ra_hours: float, dec_deg: float, l
         out = parallactic_angles(states, float(ra_hours), float(dec_deg), lat, lng)
         UT1_SOURCE = "IERS"
     except iers.IERSRangeError:
-        with iers.conf.set_temp("iers_degraded_accuracy", "silent"):
-            out = parallactic_angles(states, float(ra_hours), float(dec_deg), lat, lng)
+        out = None
+        for mode in ("ignore", "silent", "warn"):          # the accepted names differ between astropy versions
+            try:
+                with iers.conf.set_temp("iers_degraded_accuracy", mode):
+                    out = parallactic_angles(states, float(ra_hours), float(dec_deg), lat, lng)
+                break
+            except TypeError:
+                continue
+        if out is None:
+            raise
         UT1_SOURCE = "assumed UT1 = UTC (IERS table does not reach these dates)"
     return out
 
