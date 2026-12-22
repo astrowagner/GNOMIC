@@ -283,7 +283,7 @@ def fit_region(stack, st: Dict, nsample: int = 21) -> np.ndarray:
 
 def bg_model(i: int, js: Sequence[int], k: int, stars: Sequence[List], st: Dict, stack,
              bad: Optional[np.ndarray] = None, med: Optional[np.ndarray] = None,
-             region: Optional[np.ndarray] = None) -> Tuple[np.ndarray, Dict]:
+             region: Optional[np.ndarray] = None, pcab=None) -> Tuple[np.ndarray, Dict]:
     """Background model of one coadd's aperture from its background coadds.
 
     Parameters
@@ -307,6 +307,8 @@ def bg_model(i: int, js: Sequence[int], k: int, stars: Sequence[List], st: Dict,
     region : ndarray of bool, shape (ny, nx), optional
         Pixels the fit may use (``fit_region``: the lit field away from its edges); default
         all.
+    pcab : pcabox.PcaBox, optional
+        The libraries for ``bg_fit`` "pcabox".
 
     Returns
     -------
@@ -318,9 +320,13 @@ def bg_model(i: int, js: Sequence[int], k: int, stars: Sequence[List], st: Dict,
         "pca": a x (the background coadds' mean) + b + their first ``bg_pca_k`` principal
         components, all fitted together by least squares over the same pixels (masked pixels
         of a background coadd take the median's value); over the whole frame the model is the
-        matching weighted sum of the background coadds plus b.
+        matching weighted sum of the background coadds plus b. "pcabox": the median, with the
+        box around the aperture's nod position replaced by ``pcab``'s model
+        (``pcabox.PcaBox.model``, with ``bg_pca_window_min`` and ``bg_pca_k``); the median
+        alone where the coadd has no library or too few library coadds (``fallback``).
     info : dict
-        ``fit``, ``a`` and ``b``, and for "pca" ``k`` (components used).
+        ``fit``, ``a`` and ``b``, and for "pca" ``k`` (components used); for "pcabox",
+        ``PcaBox.model``'s info.
     """
     rad = float(st["star_mask_radius"])
     if med is None:
@@ -329,6 +335,16 @@ def bg_model(i: int, js: Sequence[int], k: int, stars: Sequence[List], st: Dict,
     if mode == "median" or not js:
         return med, {"fit": "median"}
     img = np.asarray(stack[i], dtype=np.float32)
+    if mode == "pcabox":
+        from .pcabox import paste
+        if pcab is None:
+            raise ValueError('bg_fit "pcabox" needs the libraries (pcabox.build)')
+        box, info = pcab.model(i, k, img, float(st.get("bg_pca_window_min") or 0.0), int(st["bg_pca_k"]))
+        model = np.array(med, dtype=np.float32, copy=True)
+        if box is None:
+            return model, dict(info, fallback="median")
+        paste(model, box, info["center"], info["half"])
+        return model, info
     x, y = stars[i][k][:2]
     sy, sx, far = _fit_region(img.shape, x, y, int(st["radius"]), [s[:2] for s in stars[i]], float(st["bg_fit_rin"]))
     t = img[sy, sx]
@@ -350,7 +366,7 @@ def bg_model(i: int, js: Sequence[int], k: int, stars: Sequence[List], st: Dict,
                 keep = m & (np.abs(r_) <= 3 * sig) if np.isfinite(sig) and sig > 0 else m
         return (a * med + b).astype(np.float32), {"fit": "scale", "a": float(a), "b": float(b)}
     if mode != "pca":
-        raise ValueError(f"bg_fit {mode!r}: use median, scale or pca")
+        raise ValueError(f"bg_fit {mode!r}: use median, scale, pca or pcabox")
     nb = len(js)
     B = np.empty((nb, int(m.sum())), np.float64)
     for q, j in enumerate(js):
@@ -452,7 +468,7 @@ def cut(img: np.ndarray, x: float, y: float, r: int) -> Tuple[np.ndarray, int, i
     return out, x0, y0
 
 
-def _init(stack_path, shape, bad_path, quads_path, fixpix_path, cut_paths, st, region_path=""):
+def _init(stack_path, shape, bad_path, quads_path, fixpix_path, cut_paths, st, region_path="", pcab_args=None):
     """Open the shared inputs once per worker process.
 
     Parameters
@@ -469,6 +485,8 @@ def _init(stack_path, shape, bad_path, quads_path, fixpix_path, cut_paths, st, r
         Settings.
     region_path : str, default ""
         ``fit_region`` map (``.npy``), or "" for none.
+    pcab_args : tuple, optional
+        ``(folder, t_s)`` for ``pcabox.PcaBox`` (``bg_fit`` "pcabox").
 
     Returns
     -------
@@ -477,6 +495,9 @@ def _init(stack_path, shape, bad_path, quads_path, fixpix_path, cut_paths, st, r
     """
     r = int(st["radius"])
     _G["region"] = np.load(region_path) if region_path else None
+    if pcab_args:
+        from .pcabox import PcaBox
+        _G["pcab"] = PcaBox(*pcab_args)
     _G["stack"] = np.memmap(stack_path, np.float32, "r", shape=tuple(shape))
     _G["bad"] = np.load(bad_path) if bad_path else None
     _G["quads"] = np.load(quads_path)
@@ -489,7 +510,8 @@ def _init(stack_path, shape, bad_path, quads_path, fixpix_path, cut_paths, st, r
 
 
 def subtract_one(i: int, js: Sequence[int], stars: Sequence[List], st: Dict, stack, bad, quads, fix,
-                 k: int = 0, med: Optional[np.ndarray] = None, region: Optional[np.ndarray] = None) -> Tuple[np.ndarray, Dict]:
+                 k: int = 0, med: Optional[np.ndarray] = None, region: Optional[np.ndarray] = None,
+                 pcab=None) -> Tuple[np.ndarray, Dict]:
     """Background-subtract, destripe and fill one coadd.
 
     Parameters
@@ -516,6 +538,8 @@ def subtract_one(i: int, js: Sequence[int], stars: Sequence[List], st: Dict, sta
         ``median_background`` of ``js``, if already made.
     region : ndarray of bool, shape (ny, nx), optional
         Pixels the background fit may use (``bg_model``).
+    pcab : pcabox.PcaBox, optional
+        Libraries for ``bg_fit`` "pcabox" (``bg_model``).
 
     Returns
     -------
@@ -539,7 +563,7 @@ def subtract_one(i: int, js: Sequence[int], stars: Sequence[List], st: Dict, sta
         info: Dict = {}
     else:
         others = [s[:2] for j in js for s in stars[j]]
-        bg, info = bg_model(i, js, k, stars, st, stack, bad, med, region)
+        bg, info = bg_model(i, js, k, stars, st, stack, bad, med, region, pcab)
         sub = img - bg
     if bad is not None:
         sub[bad] = np.nan
@@ -598,10 +622,17 @@ def _task(args) -> List[Dict]:
                 if st["bg_mode"] != "spatial" and tuple(js) not in meds:
                     meds[tuple(js)] = median_background(js, stars, float(st["star_mask_radius"]), _G["stack"])
                 done[key] = subtract_one(i, js, stars, st, _G["stack"], _G["bad"], _G["quads"], _G["fix"],
-                                         k=k, med=meds.get(tuple(js)), region=_G.get("region"))
+                                         k=k, med=meds.get(tuple(js)), region=_G.get("region"),
+                                         pcab=_G.get("pcab"))
             sub, diag = done[key]
             x, y = stars[i][k][:2]
             c[i], x0, y0 = cut(sub, x, y, r)
+            if st.get("cut_mask_band", True) and st.get("bg_exclude_y"):
+                yy = np.arange(y0, y0 + 2 * r)
+                inside = (yy >= 0) & (yy < sub.shape[0])
+                out_rows = ~inside
+                out_rows[inside] = ~lobe_rows(sub.shape[0], y, st)[yy[inside]]
+                c[i][out_rows] = np.nan
             row["status_sides"].append("ok")
             row["cut0"].append([x0, y0])
             row["resid_sigma_sides"].append(diag["resid_sigma"])
@@ -619,7 +650,8 @@ def _task(args) -> List[Dict]:
 
 
 def run(stack_path: str, shape: Tuple[int, int, int], rows: List[Dict], stars: Sequence[List], why: Sequence[List[str]],
-        bad: Optional[np.ndarray], quads: np.ndarray, st: Dict, work: str, log=print) -> Tuple[List[str], List[Dict]]:
+        bad: Optional[np.ndarray], quads: np.ndarray, st: Dict, work: str, log=print,
+        mains: Optional[Sequence[List]] = None) -> Tuple[List[str], List[Dict]]:
     """Run the stage over every coadd.
 
     Parameters
@@ -645,6 +677,9 @@ def run(stack_path: str, shape: Tuple[int, int, int], rows: List[Dict], stars: S
         with a fitted background, ``fit_region.npy``.
     log : callable, default print
         Progress output.
+    mains : sequence of list, optional
+        Per aperture, its main positions (``stars.aperture_good``); needed for ``bg_fit``
+        "pcabox", whose libraries go to ``pcalib_<UTC>/`` in ``work``.
 
     Returns
     -------
@@ -678,6 +713,18 @@ def run(stack_path: str, shape: Tuple[int, int, int], rows: List[Dict], stars: S
         reg = fit_region(np.memmap(stack_path, np.float32, "r", shape=tuple(shape)), st)
         np.save(region_path, reg)
         log(f"  background: fit region (lit field away from its edges) {100 * reg.mean():.1f}% of the frame")
+    pcab_args = None
+    if st["bg_mode"] != "spatial" and st.get("bg_fit") == "pcabox":
+        import time
+        from . import pcabox
+        if mains is None:
+            raise ValueError('bg_fit "pcabox" needs the main positions (mains)')
+        folder = os.path.join(work, "pcalib_" + time.strftime("%Y%m%dT%H%M%S", time.gmtime()))
+        libs = pcabox.plan(stars, why, mains, st, shape[1:])
+        pcabox.build(stack_path, shape, libs, reg, bad, st, folder, int(st["workers"]), log)
+        pcab_args = (folder, np.array([rw["t_mid_s"] for rw in rows]))
+        log(f"  background: pcabox, {st['bg_pca_k']} components, library window "
+            f"{'the whole sequence' if not st.get('bg_pca_window_min') else str(st['bg_pca_window_min']) + ' min'}")
     t_s = np.array([rw["t_mid_s"] for rw in rows])
     file_k = np.array([rw["file"] for rw in rows])
     nk = int(st["n_stars"])
@@ -704,7 +751,8 @@ def run(stack_path: str, shape: Tuple[int, int, int], rows: List[Dict], stars: S
     ctx = mp.get_context("spawn")
     with ProcessPoolExecutor(max_workers=max(1, min(st["workers"], len(tasks))), mp_context=ctx,
                              initializer=_init,
-                             initargs=(stack_path, shape, bad_path, quads_path, fixpix_path, cut_paths, st, region_path)) as ex:
+                             initargs=(stack_path, shape, bad_path, quads_path, fixpix_path, cut_paths, st, region_path,
+                                       pcab_args)) as ex:
         for j, res in enumerate(ex.map(_task, tasks), 1):
             for d in res:
                 diag[d["idx"]] = d

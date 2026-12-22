@@ -348,7 +348,8 @@ def run(st: Dict, resume: bool = False, stop_after: Optional[str] = None, redo_f
     # 5. background and cuts
     bstate = _load(work, "background")
     if bstate is None:
-        cut_paths, diag = background.run(stack_path, shape, rows, found, why, cal["bad"], cal["quads"], st, work, log=log)
+        cut_paths, diag = background.run(stack_path, shape, rows, found, why, cal["bad"], cal["quads"], st, work, log=log,
+                                         mains=mains)
         bstate = {"cut_paths": cut_paths, "diag": diag}
         _save(work, "background", bstate)
     cut_paths, diag = bstate["cut_paths"], bstate["diag"]

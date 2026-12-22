@@ -28,6 +28,14 @@ bad-pixel masking and destriping (``background.destripe``):
     ``window 10 balanced scale``: the same coadds, with the model fitted to the target per
     aperture (``bg_fit``); each star is scored on its own aperture's model.
 
+- **PCA in a box** (``kind`` "pcabox", ``background.bg_model`` with ``bg_fit`` "pcabox"): the
+  median of the nearest 2000 raw frames (within 2.5 min) outside a box of half size ``radius`` +
+  ``pos_tol`` around the target's nod position, and inside it K principal components of the
+  opposite nod's coadds within W minutes (W in ``--pcabox-windows``, default 10, 30 and 0 = the
+  whole sequence; K in ``--pcabox-k``, default 5, 10 and 20), fitted with the stars, the unlit
+  field and the crossed field stops masked (``gnomic_reduce.pcabox``). The libraries are written
+  once to ``pcalib/`` in ``--out`` (several GB for a full night).
+
 Every variant can be left out with an empty list (``--seps``, ``--nearest`` and so on with no
 values). The fit variants' ``n_bg`` and ``dt_min`` describe the coadds, not the fit.
 
@@ -88,7 +96,7 @@ from gnomic_reduce.products import measure_fwhm  # noqa: E402
 _G: Dict = {}
 
 
-def _init(work: str, shape, bad_path: str, quads_sl, region_path: str = ""):
+def _init(work: str, shape, bad_path: str, quads_sl, region_path: str = "", pcab_args=None):
     """Open the coadds and maps once per worker.
 
     Parameters
@@ -103,6 +111,8 @@ def _init(work: str, shape, bad_path: str, quads_sl, region_path: str = ""):
         Slices of the quadrant map that give the frame.
     region_path : str, default ""
         ``background.fit_region`` map (``.npy``) or "".
+    pcab_args : tuple, optional
+        ``(folder, t_s)`` for ``pcabox.PcaBox``.
 
     Returns
     -------
@@ -113,6 +123,9 @@ def _init(work: str, shape, bad_path: str, quads_sl, region_path: str = ""):
     _G["bad"] = np.load(bad_path) if bad_path else None
     _G["quads"] = quadrant_map()[quads_sl]
     _G["region"] = np.load(region_path) if region_path else None
+    if pcab_args:
+        from gnomic_reduce.pcabox import PcaBox
+        _G["pcab"] = PcaBox(*pcab_args)
 
 
 def background_of(js: List[int], stars, rad: float) -> np.ndarray:
@@ -210,7 +223,8 @@ def _task(args) -> List[Dict]:
         ``(i, variants, stars, t_s, file_k, rad, destr, st)``: target, list of (label, kind,
         value, js, fit), star images per coadd, coadd times (s), file index per coadd, mask
         radius, whether to destripe, and the settings for ``bg_model`` (``fit`` "median",
-        "scale" or "pca K").
+        "scale", "pca K" or "pcabox W K": K components of the opposite nod's library within W
+        minutes, W 0 = the whole sequence).
 
     Returns
     -------
@@ -230,9 +244,12 @@ def _task(args) -> List[Dict]:
         if fit == "median":
             models = [(None, meds[key], {})]
         else:
-            mode, _, kk = fit.partition(" ")
-            sf = dict(st, bg_fit=mode, bg_pca_k=int(kk or 0))
-            models = [(k, *bg_model(i, js, k, stars, sf, _G["stack"], bad, meds[key], _G["region"]))
+            parts = fit.split()
+            if parts[0] == "pcabox":
+                sf = dict(st, bg_fit="pcabox", bg_pca_window_min=float(parts[1]), bg_pca_k=int(parts[2]))
+            else:
+                sf = dict(st, bg_fit=parts[0], bg_pca_k=int(parts[1]) if len(parts) > 1 else 0)
+            models = [(k, *bg_model(i, js, k, stars, sf, _G["stack"], bad, meds[key], _G["region"], _G.get("pcab")))
                       for k in range(len(stars[i]))]
         others = [s[:2] for j in js for s in stars[j]]
         for kstar, bg, info in models:
@@ -249,9 +266,13 @@ def _task(args) -> List[Dict]:
             for s in score(sub, stars[i], others, fwhm, float(st["radius"]), _G["region"], st):
                 if kstar is not None and s["star"] != kstar:
                     continue
-                rows.append(dict(s, target=i, variant=label, kind=kind, value=value, n_bg=len(js),
+                pcb = info.get("fit") == "pcabox"
+                rows.append(dict(s, target=i, variant=label, kind=kind, value=value,
+                                 n_bg=info.get("n_lib", 0) if pcb else len(js),
                                  dt_min=float(np.median(np.abs(t_s[js] - t_s[i])) / 60.0),
-                                 dt_max_min=float(np.max(np.abs(t_s[js] - t_s[i])) / 60.0),
+                                 dt_max_min=float(info.get("dt_max_min", np.nan)) if pcb else
+                                 float(np.max(np.abs(t_s[js] - t_s[i])) / 60.0),
+                                 fallback=bool(info.get("fallback")),
                                  dfile=float(np.median(np.abs(file_k[js] - file_k[i]))), fwhm=fwhm,
                                  fit_a=float(info.get("a", np.nan)), fit_b=float(info.get("b", np.nan))))
     return rows
@@ -282,6 +303,9 @@ def main(argv: List[str]) -> int:
     ap.add_argument("--windows", type=float, nargs="*", default=[5.0, 10.0, 20.0])
     ap.add_argument("--window-min-frames", type=int, default=1000)
     ap.add_argument("--pca-k", type=int, nargs="*", default=[3, 10])
+    ap.add_argument("--pcabox-windows", type=float, nargs="*", default=[10.0, 30.0, 0.0],
+                    help="library windows (min) for the pcabox variants; 0 = the whole sequence")
+    ap.add_argument("--pcabox-k", type=int, nargs="*", default=[5, 10, 20])
     ap.add_argument("--exclude-y", type=int, nargs="*", help="rows lo hi of the crossed field stops (default: the "
                     "reduction's bg_exclude_y, else gnomic_reduce's default); no values = no band")
     a = ap.parse_args(argv)
@@ -370,6 +394,11 @@ def main(argv: List[str]) -> int:
             variants.append(("window 10 scale", "rule", 10, jw, "scale"))
             for kk in a.pca_k:
                 variants.append((f"window 10 pca {kk}", "rule", 10, jw, f"pca {kk}"))
+        j2 = rule(i, 2.5, 2000)
+        if j2:
+            for w in a.pcabox_windows:
+                for kk in a.pcabox_k:
+                    variants.append((f"pcabox {'all' if w <= 0 else f'{w:g} min'} k{kk}", "pcabox", w, j2, f"pcabox {w:g} {kk}"))
         if variants:
             tasks.append((i, variants, stars, t_s, file_k, rad, bool(st["destripe"]), base))
     if not tasks:
@@ -389,10 +418,20 @@ def main(argv: List[str]) -> int:
     with open(region_path, "xb") as fh:
         np.save(fh, reg)
     print(f"lit field away from its edges (scores and fits): {100 * reg.mean():.1f}% of the frame", flush=True)
+    pcab_args = None
+    if a.pcabox_windows and a.pcabox_k:
+        from gnomic_reduce import pcabox
+        folder = os.path.join(out, "pcalib")
+        libs = pcabox.plan(stars, why, ss["mains"], dict(base, pos_tol=st.get("pos_tol", 30)), shape[1:])
+        bad = np.load(bad_path) if os.path.exists(bad_path) else None
+        pcabox.build(os.path.join(work, "coadds.f32"), shape, libs, reg, bad,
+                     dict(base, pos_tol=st.get("pos_tol", 30)), folder, min(a.workers, MAX_WORKERS))
+        pcab_args = (folder, t_s)
     ctx = mp.get_context("spawn")
     res: List[Dict] = []
     with ProcessPoolExecutor(max_workers=max(1, min(a.workers, MAX_WORKERS, len(tasks))), mp_context=ctx,
-                             initializer=_init, initargs=(work, shape, bad_path if os.path.exists(bad_path) else "", quads_sl, region_path)) as ex:
+                             initializer=_init, initargs=(work, shape, bad_path if os.path.exists(bad_path) else "", quads_sl, region_path,
+                                       pcab_args)) as ex:
         for k, rr in enumerate(ex.map(_task, tasks), 1):
             res.extend(rr)
             if k % 20 == 0 or k == len(tasks):
@@ -404,7 +443,7 @@ def main(argv: List[str]) -> int:
     for r in res:
         m = np.median(by[(r["target"], r["star"])])
         r["flux_rel"] = r["flux"] / m if m else float("nan")
-    cols = ["target", "star", "variant", "kind", "value", "n_bg", "dt_min", "dt_max_min", "dfile", "fwhm", "rms_1_5", "rms_5_15",
+    cols = ["target", "star", "variant", "kind", "value", "n_bg", "dt_min", "dt_max_min", "fallback", "dfile", "fwhm", "rms_1_5", "rms_5_15",
             "rms_cut", "rms_field", "rms_large", "flux", "flux_rel", "fit_a", "fit_b"]
     with open(os.path.join(out, names[0]), "x", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=cols)
@@ -413,8 +452,9 @@ def main(argv: List[str]) -> int:
     summ = []
     warnings.simplefilter("ignore", RuntimeWarning)       # all-NaN fit_a/fit_b of median variants
     seen = list(dict.fromkeys((r["kind"], r["value"], r["variant"]) for r in res))
-    kord = {"separation": 0, "nearest": 1, "rule": 2}
-    labels = [v for _, _, v in sorted(seen, key=lambda t: (kord[t[0]], t[1] if t[0] != "rule" else 0, seen.index(t)))]
+    kord = {"separation": 0, "nearest": 1, "rule": 2, "pcabox": 3}
+    labels = [v for _, _, v in sorted(seen, key=lambda t: (kord[t[0]], t[1] if t[0] not in ("rule", "pcabox") else 0,
+                                                           seen.index(t)))]
     for lab in labels:
         rr = [r for r in res if r["variant"] == lab]
         if not rr:
@@ -460,7 +500,7 @@ def figure(path: str, summ: List[Dict], name: str) -> None:
         in files (log axis, ticks at the tested separations): (a) median robust sigma at 1-5
         FWHM, 5-15 FWHM and over the cut, (b) field and 32 px block sigma, (c) median relative flux. Middle row,
         the same metrics for the nearest-N medians against N. Bottom row, the same metrics for
-        the selection rules and fits, one labeled position per variant. Viridis colors, one
+        the selection rules and fits (pcabox variants included), one labeled position per variant. Viridis colors, one
         per metric; circles, squares and triangles, keyed in the top row. A row with no variants is left blank.
     """
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -468,7 +508,8 @@ def figure(path: str, summ: List[Dict], name: str) -> None:
     plt = style()
     if os.path.exists(path):
         raise FileExistsError(path)
-    rows_by = {k: [s for s in summ if s["kind"] == k] for k in ("separation", "nearest", "rule")}
+    rows_by = {k: [s for s in summ if s["kind"] == k] for k in ("separation", "nearest")}
+    rows_by["rule"] = [s for s in summ if s["kind"] in ("rule", "pcabox")]
     cm = plt.get_cmap("viridis")
     fig, axs = plt.subplots(3, 3, figsize=(7.2, 8.4), constrained_layout=True)
     mets = [([("rms_1_5_median", "1-5 FWHM", "o"), ("rms_5_15_median", "5-15 FWHM", "s"), ("rms_cut_median", "Cut", "^")],

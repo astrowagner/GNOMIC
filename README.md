@@ -101,6 +101,8 @@ python3 test_background_separation.py /Volumes/RAID64TB/GNOMIC/reduction/Procyon
 
 This needs a reduction that has finished its `stars` stage. It scores backgrounds made from the other nod's coadds 1, 2, 3, 5, 10 and 20 files away, and nearest-N medians (N = 1, 3, 5, 10). It also scores the reduction's own selection rules: the nearest coadds holding at least 400, 1000, 2000 or 4000 raw frames; every coadd within 5, 10 or 20 minutes (at least 1000 frames); the 10-minute window balanced before and after; and the 10-minute window with a scale fit or a PCA fit (3 and 10 components). It writes a table and a figure to `<reduction>/bg_separation/`; `--out` picks another folder.
 
+**PCA in a box** (`--set bg_fit=pcabox`): around each nod position, the background is K principal components (`bg_pca_k`) of the opposite nod's coadds within `bg_pca_window_min` minutes (0 = the whole sequence), fitted with the stars, the unlit field and the crossed field stops masked; outside the box, the median background. Its libraries (a few GB) go to `work/pcalib_<UTC>/`. Rows of a cut on the far side of the crossed field stops (`bg_exclude_y`) are set to NaN (`cut_mask_band`).
+
 To see which pixels make and judge one coadd's background (the target, its background median, the fit pixels per aperture and the scored pixels), draw one figure:
 
 ```

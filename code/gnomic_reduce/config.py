@@ -69,8 +69,12 @@ GNOMIC_DEFAULTS: Dict[str, Any] = {
     "bg_balance": False,        # equal frames before and after the coadd, where both sides have some
     "bg_n": 0,                  # most background coadds (nearest in time kept); 0 = no limit
     "bg_min_gap": 1,            # least distance in files between a coadd and its background files
-    "bg_fit": "median",         # "median"; "scale": a x median + b fitted around the star; "pca": bg_pca_k components
-    "bg_pca_k": 5,              # "pca": principal components of the background coadds fitted
+    "bg_fit": "median",         # "median"; "scale": a x median + b fitted around the star; "pca": bg_pca_k components of
+                                # the window's coadds; "pcabox": bg_pca_k components of the opposite nod's coadds within
+                                # bg_pca_window_min, in a box around the nod position (gnomic_reduce.pcabox)
+    "bg_pca_k": 5,              # "pca", "pcabox": principal components fitted
+    "bg_pca_window_min": 0.0,   # "pcabox": library coadds within this many minutes of the coadd; 0 = the whole sequence
+    "cut_mask_band": True,      # set the rows of a cut outside its aperture's side of the crossed field stops to NaN
     "bg_exclude_y": [740, 920], # crossed field stops between the apertures (coadd-frame rows lo-hi, px; detector Y for full
                                 # frames, read off the UT 2026 Dec 19 Procyon sky): left out of background fits and scores, and
                                 # each aperture uses only its own side of them; None = no band
