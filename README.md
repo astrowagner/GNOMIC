@@ -125,7 +125,15 @@ python3 -m venv ~/venvs/gnomic-kliptpe
 
 - **Output:** `<reduction>/klip_tpe/run_<reduction's name>_<TAG>/` (`--tag`, default `adi`), such as `run_Procyon_UT20261219_adi`. The live window's title is this name. An existing run is never written over; `--resume` goes on with it after a stop.
 - **Test:** `--smoke` makes 6 evaluations of the first annulus in `smoke_<reduction's name>_<TAG>/`.
-- **Annuli:** `--ann-arcsec`, default 0, 0.7, 1.5 and 1.9 arcsec. The outer edge plus half the widest high-pass must stay within the 200 px half frame.
+- **Annuli:** `--ann-arcsec`; by default 0, 0.7, 1.5, 2.2, 2.9, 3.6 and 4.3 arcsec as far as the cut allows (0, 0.7, 1.5 and 1.9 for the standard 200 px cut). `--n-iter`, `--n-init` and `--use-contrast` take one value per annulus and repeat the last one.
+- **Wide field:** a reduction with `radius` 440 reaches the last annulus. It reuses the coadds and stars of the standard run:
+
+```
+reduce-gnomic Procyon_UT20261219 --set out_suffix=_wide --set radius=440 --workers 12
+klip-tpe-gnomic /Volumes/RAID64TB/GNOMIC/reduction/Procyon_UT20261219_wide --workers 12 --n-iter 5000 2500 --n-init 250 125 --use-contrast 3e-3 5e-4
+```
+
+  Cuts keep only the lit field on the aperture's own side of the crossed field stops (`cut_field_margin`, `cut_other_star_r`), so coverage falls with radius; KLIP-TPE places injections and noise apertures only where at least 40% of the frames have data.
 - **Plate scale:** `--pxscale`, default 0.01074 arcsec per px (NOMIC's, scaled by the pixel sizes), not measured on sky.
 - **Other KLIP-TPE options** go after `--`.
 

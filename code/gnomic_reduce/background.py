@@ -25,7 +25,10 @@ coadd and good aperture:
 3. **Bad pixels** become NaN, then are filled with reduce_nomic's ``FixPix`` (``fixpix``),
    whose neighbor lists are built once per run for the dataset's bad-pixel map.
 4. **Cut**: a square of 2 x ``radius`` pixels around each star image (s1, s2, ...), rounded to
-   whole pixels, NaN outside the frame, into one memory-mapped cube per aperture.
+   whole pixels, NaN outside the frame, into one memory-mapped cube per aperture. Pixels that
+   hold no sky are NaN too (``cut_mask``): the rows past the crossed field stops
+   (``cut_mask_band``), the unlit detector and ``cut_field_margin`` pixels inside its edge, and
+   ``cut_other_star_r`` pixels around the star's place in the background coadds (its negative image).
 """
 from __future__ import annotations
 
@@ -468,7 +471,74 @@ def cut(img: np.ndarray, x: float, y: float, r: int) -> Tuple[np.ndarray, int, i
     return out, x0, y0
 
 
-def _init(stack_path, shape, bad_path, quads_path, fixpix_path, cut_paths, st, region_path="", pcab_args=None):
+def cut_mask(shape: Tuple[int, int], x: float, y: float, others: Sequence[Sequence[float]], st: Dict,
+             lit: Optional[np.ndarray] = None) -> np.ndarray:
+    """Pixels around one star image that hold sky, for its cut.
+
+    Parameters
+    ----------
+    shape : tuple of int
+        Frame shape (ny, nx).
+    x, y : float
+        The star image, coadd-frame px.
+    others : sequence of (float, float)
+        This aperture's star images in the background coadds, px.
+    st : dict
+        Settings ``radius``, ``cut_mask_band``, ``bg_exclude_y`` and ``cut_other_star_r``.
+    lit : ndarray of bool, shape (ny, nx), optional
+        Lit field less its margin (``lit_field``); None masks no unlit detector.
+
+    Returns
+    -------
+    keep : ndarray of bool, shape (2 radius, 2 radius)
+        True where the cut holds sky; False past the crossed field stops, outside ``lit``, within
+        ``cut_other_star_r`` of any of ``others`` and outside the frame.
+    """
+    r = int(st["radius"])
+    x0, y0 = int(round(x)) - r, int(round(y)) - r
+    yy, xx = np.arange(y0, y0 + 2 * r), np.arange(x0, x0 + 2 * r)
+    iny, inx = (yy >= 0) & (yy < shape[0]), (xx >= 0) & (xx < shape[1])
+    keep = iny[:, None] & inx[None, :]
+    if st.get("cut_mask_band", True) and st.get("bg_exclude_y"):
+        side = np.zeros(2 * r, bool)
+        side[iny] = lobe_rows(shape[0], y, st)[yy[iny]]
+        keep &= side[:, None]
+    if lit is not None:
+        keep[np.ix_(iny, inx)] &= lit[np.ix_(yy[iny], xx[inx])]
+    ro = float(st.get("cut_other_star_r") or 0.0)
+    if ro > 0:
+        for ox, oy in {(round(float(a)), round(float(b))) for a, b in others}:
+            keep &= (yy[:, None] - oy) ** 2 + (xx[None, :] - ox) ** 2 > ro * ro
+    return keep
+
+
+def lit_field(stack, st: Dict, nsample: int = 21) -> np.ndarray:
+    """The lit field less ``cut_field_margin`` pixels inside its edge.
+
+    Parameters
+    ----------
+    stack : ndarray, shape (n, ny, nx)
+        Coadds (memory map).
+    st : dict
+        Settings ``field_frac`` (``stars.allowed_region``) and ``cut_field_margin``.
+    nsample : int, default 21
+        Coadds, evenly spaced over the sequence, whose median shows the field.
+
+    Returns
+    -------
+    lit : ndarray of bool, shape (ny, nx)
+        ``stars.allowed_region`` of their median with that margin; the crossed field stops are
+        not left out here.
+    """
+    from .stars import allowed_region
+    n = stack.shape[0]
+    idx = np.unique(np.linspace(0, n - 1, min(nsample, n)).astype(int))
+    med = median_background(list(idx), [[] for _ in range(n)], 0.0, stack)
+    return allowed_region(med, dict(st, star_guess=None, bg_exclude_y=None, field_margin=float(st["cut_field_margin"])))
+
+
+def _init(stack_path, shape, bad_path, quads_path, fixpix_path, cut_paths, st, region_path="", pcab_args=None,
+          lit_path=""):
     """Open the shared inputs once per worker process.
 
     Parameters
@@ -487,6 +557,8 @@ def _init(stack_path, shape, bad_path, quads_path, fixpix_path, cut_paths, st, r
         ``fit_region`` map (``.npy``), or "" for none.
     pcab_args : tuple, optional
         ``(folder, t_s)`` for ``pcabox.PcaBox`` (``bg_fit`` "pcabox").
+    lit_path : str, default ""
+        ``lit_field`` map (``.npy``), or "" for none.
 
     Returns
     -------
@@ -494,6 +566,7 @@ def _init(stack_path, shape, bad_path, quads_path, fixpix_path, cut_paths, st, r
         Fills the module's ``_G``.
     """
     r = int(st["radius"])
+    _G["lit"] = np.load(lit_path) if lit_path else None
     _G["region"] = np.load(region_path) if region_path else None
     if pcab_args:
         from .pcabox import PcaBox
@@ -627,12 +700,8 @@ def _task(args) -> List[Dict]:
             sub, diag = done[key]
             x, y = stars[i][k][:2]
             c[i], x0, y0 = cut(sub, x, y, r)
-            if st.get("cut_mask_band", True) and st.get("bg_exclude_y"):
-                yy = np.arange(y0, y0 + 2 * r)
-                inside = (yy >= 0) & (yy < sub.shape[0])
-                out_rows = ~inside
-                out_rows[inside] = ~lobe_rows(sub.shape[0], y, st)[yy[inside]]
-                c[i][out_rows] = np.nan
+            keep = cut_mask(sub.shape, x, y, [stars[j][k][:2] for j in js], st, _G.get("lit"))
+            c[i] = np.where(keep, c[i], np.nan)
             row["status_sides"].append("ok")
             row["cut0"].append([x0, y0])
             row["resid_sigma_sides"].append(diag["resid_sigma"])
@@ -713,6 +782,12 @@ def run(stack_path: str, shape: Tuple[int, int, int], rows: List[Dict], stars: S
         reg = fit_region(np.memmap(stack_path, np.float32, "r", shape=tuple(shape)), st)
         np.save(region_path, reg)
         log(f"  background: fit region (lit field away from its edges) {100 * reg.mean():.1f}% of the frame")
+    lit_path = ""
+    if st.get("cut_field_margin") is not None:
+        lit_path = os.path.join(work, "lit_field.npy")
+        lit = lit_field(np.memmap(stack_path, np.float32, "r", shape=tuple(shape)), st)
+        np.save(lit_path, lit)
+        log(f"  background: cuts keep the lit field, {100 * lit.mean():.1f}% of the frame")
     pcab_args = None
     if st["bg_mode"] != "spatial" and st.get("bg_fit") == "pcabox":
         import time
@@ -752,7 +827,7 @@ def run(stack_path: str, shape: Tuple[int, int, int], rows: List[Dict], stars: S
     with ProcessPoolExecutor(max_workers=max(1, min(st["workers"], len(tasks))), mp_context=ctx,
                              initializer=_init,
                              initargs=(stack_path, shape, bad_path, quads_path, fixpix_path, cut_paths, st, region_path,
-                                       pcab_args)) as ex:
+                                       pcab_args, lit_path)) as ex:
         for j, res in enumerate(ex.map(_task, tasks), 1):
             for d in res:
                 diag[d["idx"]] = d

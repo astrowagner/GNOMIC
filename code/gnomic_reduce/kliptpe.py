@@ -26,14 +26,16 @@ of its search space changed for GNOMIC:
 Usage
 -----
     klip-tpe-gnomic REDUCTION [--tag TAG] [--workers N] [--resume] [--smoke] [--no-show]
-                    [--sides SX DX] [--ann-arcsec 0 0.7 1.5 1.9] [--n-iter N ...] [--n-init N ...]
+                    [--sides SX DX] [--ann-arcsec 0 0.7 1.5 ...] [--n-iter N ...] [--n-init N ...]
                     [--use-contrast C ...] [--pxscale S] [--lam M] [--dry-run] [-- KLIP-TPE OPTIONS]
 
 ``REDUCTION`` is a finished ``reduce-gnomic`` output folder, such as ``Procyon_UT20261219``. The run
 goes to ``REDUCTION/klip_tpe/run_<REDUCTION's name>_<TAG>``, so that the live window, which KLIP-TPE
 titles with the run folder's name, names the target. ``--smoke`` makes a 6-evaluation test of the
 first annulus in ``smoke_...``, and ``--resume`` goes on with the run from its checkpoint (also one
-named ``run_<TAG>``, as runs were before 2026-12-23). Options after
+named ``run_<TAG>``, as runs were before 2026-12-23). A list
+of ``--n-iter``, ``--n-init`` or ``--use-contrast`` shorter than the annuli repeats its last value.
+Options after
 ``--`` go to klip-tpe unchanged, after this command's own.
 """
 from __future__ import annotations
@@ -57,7 +59,7 @@ PSF_HALF_ARCSEC = 30 * NOMIC_PXSCALE       # reduce_nomic's 30 px box half size
 MAX_OFFSET_PX = 8.0              # reduce_nomic's 5 NOMIC px
 MIN_SPAN_DEG = 25.0
 FILTER_NOMIC = (25, 12)          # KLIP-TPE's top and starting high-pass width, NOMIC px
-ANN_ARCSEC = (0.0, 0.70, 1.50, 1.90)   # the outer edge plus half the widest high-pass stays in the 200 px half frame
+ANN_ARCSEC = (0.0, 0.70, 1.50, 2.20, 2.90, 3.60, 4.30)      # as far as the cut allows (annuli)
 
 
 def frame_tags(path: str) -> Dict[str, np.ndarray]:
@@ -263,6 +265,50 @@ def data_args(reduction: str, sides: Optional[Sequence[str]], pxscale: float, la
             + ["--pxscale", f"{pxscale:g}", "--lam", f"{lam:g}", "--diam", "8.4", "--fwhm-px", f"{np.median(fw):.2f}"])
 
 
+def annuli(half: int, pxscale: float) -> List[float]:
+    """Default annulus edges for a cut.
+
+    Parameters
+    ----------
+    half : int
+        Half size of the frames, px.
+    pxscale : float
+        Plate scale, arcsec per px.
+
+    Returns
+    -------
+    edges : list of float
+        The edges of ``ANN_ARCSEC``, arcsec, that leave half the widest high-pass (which zeroes the
+        frame's border) inside the frame, then that limit itself, rounded down to 0.1 arcsec, when
+        it adds at least 0.3 arcsec: 0, 0.7, 1.5, 1.9 for 200 px and all of them for 440 px.
+    """
+    lim = (half - round(FILTER_NOMIC[0] * NOMIC_PXSCALE / pxscale) / 2) * pxscale
+    edges = [e for e in ANN_ARCSEC if e <= lim]
+    last = np.floor(lim * 10) / 10
+    if len(edges) < len(ANN_ARCSEC) and last - edges[-1] >= 0.3:
+        edges.append(float(last))
+    return edges
+
+
+def fill(values: Sequence, n: int) -> List:
+    """Repeat a list's last value up to a length.
+
+    Parameters
+    ----------
+    values : sequence
+        One value or more.
+    n : int
+        Length wanted.
+
+    Returns
+    -------
+    full : list
+        ``values`` extended to n entries, or cut to n.
+    """
+    v = list(values)
+    return (v + [v[-1]] * n)[:n]
+
+
 def main(argv: Sequence[str]) -> int:
     """Run, test or resume KLIP-TPE on a GNOMIC reduction.
 
@@ -289,9 +335,9 @@ def main(argv: Sequence[str]) -> int:
     ap.add_argument("--smoke", action="store_true")
     ap.add_argument("--no-show", action="store_true")
     ap.add_argument("--sides", nargs="+")
-    ap.add_argument("--ann-arcsec", type=float, nargs="+", default=list(ANN_ARCSEC))
-    ap.add_argument("--n-iter", type=int, nargs="+", default=[500, 500, 300])
-    ap.add_argument("--n-init", type=int, nargs="+", default=[100, 100, 60])
+    ap.add_argument("--ann-arcsec", type=float, nargs="+")
+    ap.add_argument("--n-iter", type=int, nargs="+", default=[500])
+    ap.add_argument("--n-init", type=int, nargs="+", default=[100])
     ap.add_argument("--use-contrast", type=float, nargs="+")
     ap.add_argument("--pxscale", type=float, default=PXSCALE)
     ap.add_argument("--lam", type=float, default=LAM)
@@ -318,14 +364,16 @@ def main(argv: Sequence[str]) -> int:
     if a.resume:
         cmd = ["resume", "--instrument", "generic"] + data + ["--workers", a.workers, "--run-dir", run_dir] + show
     else:
-        edges = [e / a.pxscale for e in a.ann_arcsec]
-        n_iter, n_init = [str(v) for v in a.n_iter], [str(v) for v in a.n_init]
+        from astropy.io import fits
+        half = int(fits.getheader(data[1])["NAXIS1"]) // 2
+        edges = [e / a.pxscale for e in (a.ann_arcsec or annuli(half, a.pxscale))]
+        n_iter, n_init = ([str(v) for v in fill(q, len(edges) - 1)] for q in (a.n_iter, a.n_init))
         if a.smoke:
             edges, n_iter, n_init = edges[:2], ["6"], ["4"]
         cmd = (["generic"] + data + ["--ann-edges"] + [f"{e:.2f}" for e in edges] + ["--n-iter"] + n_iter
                + ["--n-init"] + n_init + ["--n-remeasure", "3", "--min-coverage", "0.4", "--edge-padding", "all"])
         if a.use_contrast:
-            cmd += ["--use-contrast"] + [f"{c:g}" for c in a.use_contrast]
+            cmd += ["--use-contrast"] + [f"{c:g}" for c in fill(a.use_contrast, len(edges) - 1)]
         cmd += (["--n-top", "1", "--n-valid", "2", "--contrast-grid", "off", "--final-grid", "off"] if a.smoke else ["--verify"])
         cmd += ["--workers", a.workers, "--run-dir", run_dir] + show
     cmd += extra

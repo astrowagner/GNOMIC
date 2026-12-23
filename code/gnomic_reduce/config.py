@@ -81,6 +81,9 @@ GNOMIC_DEFAULTS: Dict[str, Any] = {
     "inject": None,             # fake companions [[sep_px, pa_deg, contrast], ...] added to every coadd of a new suffixed
                                 # folder (gnomic_reduce.inject); the run it starts from must be finished (median PSFs, cuts)
     "cut_mask_band": True,      # set the rows of a cut outside its aperture's side of the crossed field stops to NaN
+    "cut_field_margin": 15.0,   # set a cut's unlit detector, and this many px inside the lit field's edge, to NaN; None = keep
+    "cut_other_star_r": 120.0,  # set a cut to NaN within this many px of the star's place in the background coadds (its
+                                # negative image and rings); 0 = keep. Both matter for cuts wider than 200 px
     "bg_exclude_y": [740, 920], # crossed field stops between the apertures (coadd-frame rows lo-hi, px; detector Y for full
                                 # frames, read off the UT 2026 Dec 19 Procyon sky): left out of background fits and scores, and
                                 # each aperture uses only its own side of them; None = no band
