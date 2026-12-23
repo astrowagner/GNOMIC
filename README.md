@@ -21,6 +21,7 @@ Data assessment and reduction code for GNOMIC, the upgraded LBTI/NOMIC 10 µm ca
 | `code/test_background_separation.py` | Tests how far away in time the background files should be. |
 | `code/check_angles.py` | Checks computed parallactic angles against LBT_PARA/LBT_PAE, from headers. |
 | `code/check_linearity.py` | Checks a bright star for saturation and nonlinearity against a fainter one of the same night. |
+| `code/qagpm_throughput.py` | Off-axis throughput of a Q-AGPM mask from files in which the star is stepped onto it. |
 
 ### Assess the Data
 
