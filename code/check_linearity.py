@@ -104,8 +104,6 @@ def measure(folder: str, n_pick: int, after_min: float) -> Dict[str, Dict]:
     with open(os.path.join(work, "state_stars.json")) as fh:
         state = json.load(fh)
     stars, why = state["stars"], state["why"]
-    with open(os.path.join(work, "state_inventory.json")) as fh:
-        json.load(fh)                                  # the folder must be a run of reduce-gnomic
     n = len(stars)
     mm = np.memmap(os.path.join(work, "coadds.f32"), np.float32, "r", shape=(n, 2048, 2048))
     bad = np.load(os.path.join(work, "bad_frame.npy"), mmap_mode="r")
@@ -160,7 +158,7 @@ def coadd_times(folder: str, n: int) -> np.ndarray:
         Minutes from the run's start, from ``work/state_coadd.json``.
     """
     with open(os.path.join(folder, "work", "state_coadd.json")) as fh:
-        rows = json.load(fh)["rows"]
+        rows = json.load(fh)
     if len(rows) != n:
         raise ValueError(f"{folder}: {len(rows)} coadd rows, {n} coadds in the stars stage")
     return np.array([float(r["t_mid_s"]) for r in rows]) / 60.0
