@@ -37,10 +37,16 @@ from concurrent.futures import ProcessPoolExecutor
 from typing import Dict, List, Sequence, Tuple
 
 import numpy as np
-from scipy import ndimage
+from scipy import fft, ndimage
 from scipy.optimize import minimize
 
-LOD = 25.38                              # lambda/D, px: 11.1 um, 8.4 m, 0.01074 arcsec per px
+SCALE = 0.01074                          # arcsec per px
+# N' band as Procyon's photons fill it: wavelength (um) and weight in 0.3 um steps from 10.15 um. Cold filter curve of
+# Defrere et al. (2016, ApJ 824, 66, Fig. 17; table in github.com/ddefrere/nodrs) times a 6550 K blackbody.
+BAND = ((10.326, 0.1302), (10.596, 0.1636), (10.897, 0.1484), (11.198, 0.1360),
+        (11.498, 0.1228), (11.797, 0.1182), (12.097, 0.1037), (12.376, 0.0771))
+WAVELENGTH = sum(w * k for w, k in BAND) / sum(k for _, k in BAND)      # effective wavelength, um
+LOD = WAVELENGTH * 1e-6 / 8.4 * 206264.8 / SCALE                        # lambda/D, px, for D = 8.4 m
 X0, Y0, NX, NY = 560, 1010, 900, 390     # the cut, detector X and Y
 BOX_NX = 470                             # columns of the cut used for the left mask
 MASK_GUESS = (790.0, 1185.0)             # the left DX mask's glow
@@ -114,8 +120,10 @@ def extract(raw: str, pattern: str, badpix: str, out: str, first: int, workers: 
 
 
 def vortex_model(offsets: Sequence[float], co: float = 0.11, stop_out: float = 0.95, stop_in: float = 0.15,
-                 n: int = 1024) -> Tuple[np.ndarray, np.ndarray]:
+                 n: int = 1024, band: Sequence[Tuple[float, float]] = BAND) -> Tuple[np.ndarray, np.ndarray]:
     """Images of a star behind an ideal charge-2 vortex and a Lyot stop.
+
+    The vortex is taken to be perfect at every wavelength of the band.
 
     Parameters
     ----------
@@ -126,7 +134,9 @@ def vortex_model(offsets: Sequence[float], co: float = 0.11, stop_out: float = 0
     stop_out, stop_in : float
         Lyot stop's outer and inner diameters, in pupil diameters (assumed, not GNOMIC's drawing).
     n : int, default 1024
-        Grid size; the pupil spans n / ``SAMPLING`` pixels.
+        Grid size; the pupil spans n / ``SAMPLING`` pixels at the effective wavelength.
+    band : sequence of (float, float), default ``BAND``
+        Wavelengths (um) and weights. One pair gives a monochromatic model.
 
     Returns
     -------
@@ -135,28 +145,38 @@ def vortex_model(offsets: Sequence[float], co: float = 0.11, stop_out: float = 0
     plain : ndarray, shape (2 HALF, 2 HALF)
         The centered image without the vortex.
     """
-    d = n / SAMPLING
     v = np.arange(n) - n / 2
     u, w = np.meshgrid(v, v)
-    rho = np.hypot(u, w) / (d / 2)
-    pupil, stop = ((rho <= 1) & (rho >= co)).astype(float), ((rho <= stop_out) & (rho >= stop_in)).astype(float)
+    r = np.hypot(u, w)
     phase = np.exp(2j * np.arctan2(w + 0.5, u + 0.5))
     half_px = np.exp(-1j * np.pi * (u + w) / n)
+    mean = sum(a * b for a, b in band) / sum(b for _, b in band)
+    k = slice(n // 2 - HALF, n // 2 + HALF)
+
+    def disk(d):
+        """Disk of diameter d px with a one-pixel linear edge."""
+        return np.clip(d / 2 + 0.5 - r, 0, 1)
 
     def ft(a, inverse=False):
         """Centered 2-D Fourier transform."""
-        f = np.fft.ifft2 if inverse else np.fft.fft2
-        return np.fft.fftshift(f(np.fft.ifftshift(a)))
+        f = fft.ifft2 if inverse else fft.fft2
+        return fft.fftshift(f(fft.ifftshift(a), workers=-1))
 
-    def image(r, mask):
-        """Focal intensity of a star at offset r behind a focal mask."""
-        e = pupil * np.exp(2j * np.pi * u * r / d) * half_px
-        return np.abs(ft(ft(ft(e) * mask, inverse=True) * stop)) ** 2
+    vortex, plain = np.zeros((len(offsets), 2 * HALF, 2 * HALF)), np.zeros((2 * HALF, 2 * HALF))
+    for lam, weight in band:
+        d = n / SAMPLING * mean / lam        # a smaller pupil gives the wider image of a longer wavelength
+        pupil, stop = disk(d) - disk(co * d), disk(stop_out * d) - disk(stop_in * d)
 
-    k = slice(n // 2 - HALF, n // 2 + HALF)
-    plain = image(0.0, 1.0)
-    norm = plain.sum()
-    return np.array([image(r, phase)[k, k] for r in offsets]) / norm, plain[k, k] / norm
+        def image(offset, mask):
+            """Focal intensity of a star at an offset behind a focal mask."""
+            e = pupil * np.exp(2j * np.pi * u * offset * SAMPLING / n) * half_px
+            return np.abs(ft(ft(ft(e) * mask, inverse=True) * stop)) ** 2
+
+        one = image(0.0, 1.0)
+        plain += weight * one[k, k] / one.sum()
+        vortex += weight * np.array([image(q, phase)[k, k] for q in offsets]) / one.sum()
+    total = sum(b for _, b in band)
+    return vortex / total, plain / total
 
 
 def center(img: np.ndarray, x: np.ndarray, y: np.ndarray, p: Sequence[float], r: float) -> np.ndarray:
@@ -408,7 +428,7 @@ class MaskSequence:
         f = float(d[k].sum())
         return f, float(d[k & self.saturated].sum()) / f
 
-    def reference(self, num: int, guess: Sequence[float]) -> Tuple[float, float]:
+    def reference(self, num: int, guess: Sequence[float], x_max: float = 1e9) -> Tuple[float, float]:
         """The star's flux far off the mask.
 
         Parameters
@@ -417,6 +437,8 @@ class MaskSequence:
             File number.
         guess : sequence of float
             The star (x, y), px.
+        x_max : float, optional
+            Largest detector X used for the background level, px. By default all of the lit field.
 
         Returns
         -------
@@ -431,7 +453,7 @@ class MaskSequence:
         d = self.subtract(i, p, 75)
         p = center(ndimage.gaussian_filter(d, 2), self.x, self.y, p, 18)
         r = np.hypot(self.x - p[0], self.y - p[1])
-        d = d - np.median(d[self.lit & (r > 75) & (r < 100)])
+        d = d - np.median(d[self.lit & (r > 75) & (r < 100) & (self.x < x_max)])
         m = self.good & (r < 60) & (self.y < 1385)
 
         def solve(q):

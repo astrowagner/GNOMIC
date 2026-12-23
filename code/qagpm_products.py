@@ -28,7 +28,7 @@ from scipy import ndimage
 
 import qagpm_throughput as qt
 
-LOD, SCALE = qt.LOD, 0.01074             # lambda/D, px; arcsec per px
+LOD, SCALE = qt.LOD, qt.SCALE            # lambda/D, px; arcsec per px
 FIELD = (2129, 2136)                     # files of the full-mask image
 LEFT_GAIN = 0.815                        # signal of the quadrants at X < 1024 over the others'
 SEQUENCE = (2120, 2165)                  # files measured one by one
@@ -38,7 +38,9 @@ RELIABLE = 1.5                           # lambda/D: offsets beyond it come from
 MODEL_MAX = 0.4                          # largest fraction of a throughput that may come from the model
 SIGMA = 0.05                             # adopted fractional uncertainty of a throughput
 STAMP = 80                               # half size of a PSF stamp, px
-REFERENCE_XMAX = 985                      # detector X from which the reference image is not shown: quadrant edge, px
+VORTICES = ((792, 1182, "DX Left"), (1215, 1175, "DX Right"), (780, 757, "SX Left"), (1205, 755, "SX Right"))
+REFERENCE_RADIUS = 2.25 * LOD             # the reference image is shown to here, its second dark ring, px
+STOP_ROWS = (740, 920)                    # detector Y of the crossed field stops between the apertures
 EE_RADIUS = 40.0                         # radius of unit encircled energy, px
 
 
@@ -282,7 +284,8 @@ def plot_field(path: str, badpix: str, close: np.ndarray, out: str, star: Sequen
     """Draw the full mask with the star off center, and a close-up with the background subtracted.
 
     The left quadrants are divided by ``LEFT_GAIN``. In the full field, clusters of bad pixels and
-    everything outside the lit field are black. The close-up shows every pixel as measured, with a
+    everything outside the lit field, the crossed field stops (``STOP_ROWS``) included, are black. The
+    glow of the SX vortices, which reaches into those rows, is kept to 35 px from each vortex. The close-up shows every pixel as measured, with a
     dotted line where the mask's glow saturates.
 
     Parameters
@@ -311,8 +314,11 @@ def plot_field(path: str, badpix: str, close: np.ndarray, out: str, star: Sequen
     x0, x1, y0, y1 = 470, 1520, 470, 1450
     raw = clean(np.load(path)["star"][y0:y1, x0:x1], np.load(badpix).astype(bool)[y0:y1, x0:x1]) / 1e3
     yy, xx = np.mgrid[y0:y1, x0:x1]
+    stops = (yy >= STOP_ROWS[0]) & (yy <= STOP_ROWS[1])
+    for x, y, _ in VORTICES:
+        stops &= np.hypot(xx - x, yy - y) > 35
     raw = np.where(xx < 1024, raw / LEFT_GAIN, raw)
-    raw[(np.hypot(xx - 995, yy - 990) > 508) | (yy > 1410)] = np.nan
+    raw[(np.hypot(xx - 995, yy - 990) > 508) | (yy > 1410) | stops] = np.nan
     fig = plt.figure(figsize=(7.1, 3.95))
     ax = [fig.add_axes([0.07, 0.235, 0.485, 0.755]), fig.add_axes([0.645, 0.235, 0.345, 0.755])]
     cmap = plt.get_cmap("inferno").with_extremes(bad="k")
@@ -320,7 +326,7 @@ def plot_field(path: str, badpix: str, close: np.ndarray, out: str, star: Sequen
     hx, hy = 88, 108
     box = (s.mask[0] + 26 - hx, s.mask[1] + 38 - hy)
     ax[0].add_patch(Rectangle(box, 2 * hx, 2 * hy, fill=False, ec="cyan", lw=1))
-    for x, y, name in ((792, 1182, "DX Left"), (1215, 1175, "DX Right"), (780, 757, "SX Left"), (1205, 755, "SX Right")):
+    for x, y, name in VORTICES:
         ax[0].text(x, y - 76, name, color="w", fontsize=8, ha="center", va="top")
     ax[0].annotate("Procyon", star, (915, 1362), color="w", fontsize=8, ha="center", arrowprops=dict(arrowstyle="-", color="w", lw=0.8, shrinkB=7))
     ax[0].plot([1310, 1310 + 2 / SCALE], [500, 500], color="w", lw=1.5)
@@ -363,7 +369,7 @@ def plot_montage(s: qt.MaskSequence, rows: Sequence[Dict], images: Dict[int, np.
         Per-file measurements.
     images : dict of int to ndarray
         ``shown`` from ``measure_files``, and the reference image (star centered on the mask's
-        position; NaN, drawn black, beyond ``REFERENCE_XMAX``) under 0.
+        position; NaN, drawn black, beyond ``REFERENCE_RADIUS``) under 0.
     out : str
         Output PNG.
 
@@ -607,7 +613,7 @@ def products(field_npz: str, badpix: str, out: str, cuts: Sequence[str]) -> None
         d = s.subtract(int(s.files(num, num)[0]), p, 75)
         r = np.hypot(s.x - p[0], s.y - p[1])
         d = d - np.median(d[s.lit & (r > 75) & (r < 100)])
-        whole.append(_shift(np.where(s.x < REFERENCE_XMAX, d, np.nan), p - s.mask))
+        whole.append(_shift(np.where(r < REFERENCE_RADIUS, d, np.nan), p - s.mask))
         d[(s.y >= 1395) | (s.y <= 1015)] = np.nan
         psf.append((d, p))
     shown[0] = np.mean(whole, axis=0)
@@ -641,7 +647,7 @@ def products(field_npz: str, badpix: str, out: str, cuts: Sequence[str]) -> None
     v = np.arange(-STAMP, STAMP + 1)
     wgt = aperture_weights(*np.meshgrid(v, v), 0, 0, EE_RADIUS)
     ee = [np.nansum(p * wgt) for p in slices]
-    cards = dict(PIXSCALE=(SCALE, "[arcsec/pix], assumed"), LAMBDAD=(LOD, "[pix] lambda/D at 11.1 um, 8.4 m"), TARGET="Procyon", DATEOBS="2026-12-19", MASK="Q-AGPM, left DX vortex")
+    cards = dict(PIXSCALE=(SCALE, "[arcsec/pix], assumed"), LAMBDAD=(LOD, f"[pix] lambda/D at {qt.WAVELENGTH:.2f} um, 8.4 m"), TARGET="Procyon", DATEOBS="2026-12-19", MASK="Q-AGPM, left DX vortex")
     for name, arr, note in (("psf_cube_raw.fits", slices, "ADU, star at central pixel (81,81) FITS"),
                             ("psf_cube_EEnorm.fits", [p / e for p, e in zip(slices, ee)], "unit flux within 40 pix, star at (81,81) FITS"),
                             ("reduced_cube.fits", cube, "ADU, sky and glow subtracted, NaN where the glow saturates")):
@@ -657,6 +663,8 @@ def products(field_npz: str, badpix: str, out: str, cuts: Sequence[str]) -> None
     ratio = np.array([w["t"] for w in good]) / np.interp([w["r"] for w in good], grid, curve)
     print(f"saturated: {s.saturated.sum()} px, equivalent radius {np.sqrt(s.saturated.sum() / np.pi):.1f} px; fit at r > {s.r[~s.saturated].min():.1f}")
     print(f"mask ({s.mask[0]:.2f}, {s.mask[1]:.2f}); reference offsets {np.round(r_ref, 2)}, flux {f0:.0f} ADU, scatter {100 * np.std([q[0] for q in ref]) / f0:.2f}%, FWHM {np.round(fw, 2)} px")
+    left = [s.reference(num, guess, guess[0])[0] for num, guess in qt.REFERENCE]
+    print(f"lambda/D {LOD:.2f} px at {qt.WAVELENGTH:.3f} um; reference flux with the background from the star's left side only, over the adopted: {np.round(np.array(left) / [q[0] for q in ref], 4)}")
     print(f"ideal vortex: {at_ref:.3f} at the reference; 50% at {crossing(grid, ideal):.2f} (absolute), {crossing(grid, curve):.2f} (on the reference)")
     print(f"data 50%: shape fit {crossing([w['r_shape'] for w in main_], [w['t_shape'] for w in main_]):.2f}, flux-fixed fit {crossing([w['r_fixed'] for w in main_], [w['t_fixed'] for w in main_]):.2f} lambda/D")
     print(f"data/ideal beyond {RELIABLE}: {np.round(ratio, 3)}, mean {ratio.mean():.3f}, rms about 1 {np.sqrt(np.mean((ratio - 1) ** 2)):.3f}")

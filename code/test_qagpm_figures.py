@@ -71,6 +71,7 @@ def simulate(out: str) -> None:
     np.savez(os.path.join(out, "cuts.npz"), num=nums, t=[""] * len(nums), d2=np.array(d2), bad=bad[s])
     full = np.where(xx < 1024, 0.815, 1) * np.minimum(sky, 11750) + rng.normal(0, 10, sky.shape)
     full[s] += star(*where[2130])
+    full[780:900] = rng.uniform(0, 16000, full[780:900].shape)
     full[~lit] = rng.uniform(0, 16000, (~lit).sum())
     np.savez(os.path.join(out, "field.npz"), star=full.astype(np.float32))
     np.save(os.path.join(out, "bad.npy"), bad)
@@ -110,10 +111,8 @@ def main(out: str) -> int:
     view = (np.abs(s.x - s.mask[0]) < 107) & (np.abs(s.y - s.mask[1]) < 107)
     assert np.isfinite(seen["close"]).all(), "close-up has NaN"
     ref = seen["images"].pop(0)
-    x0 = qt.REFERENCE[2][1][0]
-    edge = s.x - s.mask[0] + x0
-    assert np.isfinite(ref[view & (edge < qp.REFERENCE_XMAX - 4)]).all(), "reference has NaN left of the quadrant edge"
-    assert np.isnan(ref[view & (edge > qp.REFERENCE_XMAX + 4)]).all(), "reference shows pixels beyond the quadrant edge"
+    assert np.isfinite(ref[s.r < qp.REFERENCE_RADIUS - 3]).all(), "reference has NaN inside its circle"
+    assert np.isnan(ref[s.r > qp.REFERENCE_RADIUS + 3]).all(), "reference shows pixels outside its circle"
     for n, im in seen["images"].items():
         assert np.isfinite(im[view]).all(), f"montage image {n} has NaN in view"
     print(f"no NaN in the close-up or in {len(seen['images'])} montage images; {s.saturated.sum()} saturated px shown as measured")
