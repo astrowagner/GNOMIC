@@ -20,6 +20,7 @@ Data assessment and reduction code for GNOMIC, the upgraded LBTI/NOMIC 10 µm ca
 | `code/make_badpix_mask.py` | Master dark, noise map and bit-flag bad-pixel mask from a night's darks. |
 | `code/test_background_separation.py` | Tests how far away in time the background files should be. |
 | `code/check_angles.py` | Checks computed parallactic angles against LBT_PARA/LBT_PAE, from headers. |
+| `code/check_linearity.py` | Checks a bright star for saturation and nonlinearity against a fainter one of the same night. |
 
 ### Assess the Data
 
