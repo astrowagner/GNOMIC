@@ -1,7 +1,8 @@
 """KLIP-TPE adapter for a GNOMIC reduction folder, and the ``klip-tpe-gnomic`` command.
 
 It takes the products as reduce_nomic hands them to KLIP-TPE (its ``tools/klip_tpe_inputs.py``),
-read from the folder that ``reduce-gnomic`` wrote, one partition per aperture:
+read from the folder that ``reduce-gnomic`` wrote, one partition per aperture, or per aperture and
+nod position (``SX_A``, ``SX_B``, ``DX_A``, ``DX_B``; cubes 1 and 2) when it ran with ``split_nods``:
 
 - every binned frame (``<dataset>_<side>_cube1_align_cen_bin.fits``), so that KLIP-TPE makes the
   final frame selection, with reduce_nomic's frame tags (``_frametags1_bin.csv``: ``corrs``,
@@ -44,6 +45,7 @@ import argparse
 import csv
 import json
 import os
+import re
 import shlex
 import sys
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -59,6 +61,8 @@ PSF_HALF_ARCSEC = 30 * NOMIC_PXSCALE       # reduce_nomic's 30 px box half size
 MAX_OFFSET_PX = 8.0              # reduce_nomic's 5 NOMIC px
 MIN_SPAN_DEG = 25.0
 FILTER_NOMIC = (25, 12)          # KLIP-TPE's top and starting high-pass width, NOMIC px
+#: reduce_nomic's name of a cube of every binned frame: prefix and cube number.
+CUBE_NAME = re.compile(r"(.*)_cube([12])_align_cen_bin\.fits$")
 ANN_ARCSEC = (0.0, 0.70, 1.50, 2.20, 2.90, 3.60, 4.30)      # as far as the cut allows (annuli)
 
 
@@ -146,12 +150,13 @@ def load_side(cube_path: str, angles_path: str, psf_path: str, name: str, pxscal
     """
     from astropy.io import fits
     from klip_tpe.instruments import generic
+    pre, cn = CUBE_NAME.match(cube_path).groups()
     with fits.open(cube_path, memmap=False) as h:
         cube = np.asarray(h[0].data, np.float32)
         ny, nx = cube.shape[1:]
         cen = (float(h[0].header.get("XCEN", (nx - 1) / 2)), float(h[0].header.get("YCEN", (ny - 1) / 2)))
     ang = np.asarray(fits.getdata(angles_path), float).ravel()
-    tags = frame_tags(cube_path.replace("_cube1_align_cen_bin.fits", "_frametags1_bin.csv"))
+    tags = frame_tags(f"{pre}_frametags{cn}_bin.csv")
     tag_ang = tags.pop("angle_deg")
     if not cube.shape[0] == ang.size == tag_ang.size:
         raise ValueError(f"{name}: {cube.shape[0]} frames, {ang.size} angles, {tag_ang.size} frame tags")
@@ -200,7 +205,7 @@ def install(pxscale: float) -> None:
 
     def load_cube(cube, angles, psf=None, name="data", **kw):
         """``generic.load_cube``, with reduce_nomic's products read by ``load_side``."""
-        if isinstance(cube, str) and cube.endswith("_cube1_align_cen_bin.fits"):
+        if isinstance(cube, str) and CUBE_NAME.match(cube):
             return load_side(cube, angles, psf, name, pxscale, kw.get("angle_sign", 1.0))
         return plain_load(cube, angles, psf=psf, name=name, **kw)
 
@@ -228,7 +233,8 @@ def data_args(reduction: str, sides: Optional[Sequence[str]], pxscale: float, la
     reduction : str
         ``reduce-gnomic`` output folder.
     sides : sequence of str or None
-        Apertures; None takes every one in ``summary.json``.
+        Apertures ("SX") or, after ``split_nods``, also single nod positions ("SX_A"); None takes
+        every one in ``summary.json``.
     pxscale : float
         Plate scale, arcsec per px.
     lam : float
@@ -249,18 +255,22 @@ def data_args(reduction: str, sides: Optional[Sequence[str]], pxscale: float, la
     from .products import measure_fwhm
     with open(os.path.join(reduction, "summary.json")) as fh:
         summ = json.load(fh)
-    use = list(sides or summ["sides"])
+    use = [s for s in summ["sides"] if not sides or s in sides or s.rsplit("_", 1)[0] in sides]
+    if not use:
+        raise KeyError(f"none of {sides} in {list(summ['sides'])}")
     paths: Dict[str, List[str]] = {"cube": [], "angles": [], "psf": []}
     fw = []
     for s in use:
-        pre = os.path.join(reduction, f"{summ['dataset']}_{s}")
-        for key, tail in (("cube", "_cube1_align_cen_bin.fits"), ("angles", "_angles1_bin.fits"),
-                          ("psf", "_cube1_align_cen_clean_median_PSF.fits"), (None, "_frametags1_bin.csv")):
-            if not os.path.exists(pre + tail):
-                raise FileNotFoundError(pre + tail)
+        side, nod = s.rsplit("_", 1) if s.endswith(("_A", "_B")) else (s, "A")
+        pre, cn = os.path.join(reduction, f"{summ['dataset']}_{side}"), "AB".index(nod) + 1
+        psf = f"{pre}_cube{cn}_align_cen_clean_median_PSF.fits"
+        for key, path in (("cube", f"{pre}_cube{cn}_align_cen_bin.fits"), ("angles", f"{pre}_angles{cn}_bin.fits"),
+                          ("psf", psf), (None, f"{pre}_frametags{cn}_bin.csv")):
+            if not os.path.exists(path):
+                raise FileNotFoundError(path)
             if key:
-                paths[key].append(pre + tail)
-        fw.append(float(measure_fwhm(np.asarray(fits.getdata(pre + "_cube1_align_cen_clean_median_PSF.fits"), float))))
+                paths[key].append(path)
+        fw.append(float(measure_fwhm(np.asarray(fits.getdata(psf), float))))
     return (["--cube"] + paths["cube"] + ["--angles"] + paths["angles"] + ["--psf"] + paths["psf"] + ["--names"] + use
             + ["--pxscale", f"{pxscale:g}", "--lam", f"{lam:g}", "--diam", "8.4", "--fwhm-px", f"{np.median(fw):.2f}"])
 

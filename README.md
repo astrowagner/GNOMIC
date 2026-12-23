@@ -129,9 +129,11 @@ python3 -m venv ~/venvs/gnomic-kliptpe
 - **Wide field:** a reduction with `radius` 440 reaches the last annulus. It reuses the coadds and stars of the standard run:
 
 ```
-reduce-gnomic Procyon_UT20261219 --set out_suffix=_wide --set radius=440 --workers 12
-klip-tpe-gnomic /Volumes/RAID64TB/GNOMIC/reduction/Procyon_UT20261219_wide --workers 12 --n-iter 5000 2500 --n-init 250 125 --use-contrast 3e-3 5e-4
+reduce-gnomic Procyon_UT20261219 --set out_suffix=_wide --set radius=440 --set split_nods=true --workers 12
+klip-tpe-gnomic /Volumes/RAID64TB/GNOMIC/reduction/Procyon_UT20261219_wide --workers 12 --n-iter 5000 2500 --n-init 250 --use-contrast 3e-3 5e-4
 ```
+
+  `split_nods` aligns, selects and bins each nod position by itself, as reduce_nomic does its two chop positions: cube 1 is nod A (the larger X), cube 2 nod B, and KLIP-TPE gets four partitions, `SX_A`, `SX_B`, `DX_A` and `DX_B`, each with its own parameters and references. A finished run can be split with `--resume --redo-from products --set split_nods=true`.
 
   Cuts keep only the lit field on the aperture's own side of the crossed field stops (`cut_field_margin`, `cut_other_star_r`), so coverage falls with radius; KLIP-TPE places injections and noise apertures only where at least 40% of the frames have data.
 - **Plate scale:** `--pxscale`, default 0.01074 arcsec per px (NOMIC's, scaled by the pixel sizes), not measured on sky.

@@ -83,9 +83,9 @@ def _chunk(args) -> Dict:
     Parameters
     ----------
     args : tuple
-        ``(c, cut_path, n_all, rows_idx, ang, exp, coa, ref, st)``: chunk index, cut memmap and
+        ``(c, cut_path, n_all, rows_idx, ang, exp, coa, ref, st, cn)``: chunk index, cut memmap and
         its length, the chunk's coadd indices, their angles (degrees), exposures (seconds) and
-        frame counts, the align reference and the settings.
+        frame counts, the align reference, the settings and the cube number.
 
     Returns
     -------
@@ -93,7 +93,7 @@ def _chunk(args) -> Dict:
         The chunk result that ``write_cube_products`` takes (as reduce_nomic's
         ``_chunk_task``), plus ``shifts``.
     """
-    c, cut_path, n_all, rows_idx, ang, exp, coa, ref, st = args
+    c, cut_path, n_all, rows_idx, ang, exp, coa, ref, st, cn = args
     r = int(st["radius"])
     mm = np.memmap(cut_path, np.float32, "r", shape=(n_all, 2 * r, 2 * r))
     cube = np.array(mm[np.asarray(rows_idx)], dtype=np.float32)
@@ -101,14 +101,14 @@ def _chunk(args) -> Dict:
     aligned, shifts = geometry.align_cube(cube, st, ref=ref)
     rng = np.random.default_rng([int(st["seed"]), c, 1])
     diag: Dict = {}
-    base = {"chunk": c, "cn": 1, "shifts": shifts.tolist()}
+    base = {"chunk": c, "cn": cn, "shifts": shifts.tolist()}
     try:
         centered, center = geometry.center_cube(aligned, st, rng, diag=diag)
     except geometry.CenterFailed as err:
         return dict(base, n_in=int(aligned.shape[0]), bad=list(range(aligned.shape[0])), center=None,
                     center_idl=None, center_gauss=None, center_used=None, dropped=str(err), corrs=[],
                     noises=[], peaks=[], binned=None, angles=[], exptimes=[], coadds=[])
-    out = preclean_and_bin(centered, np.asarray(ang), np.asarray(exp), np.asarray(coa), st, 1)
+    out = preclean_and_bin(centered, np.asarray(ang), np.asarray(exp), np.asarray(coa), st, cn)
     res = dict(base, n_in=out["n_in"], bad=out["bad"], center=list(center), center_idl=diag.get("center_idl"),
                center_gauss=diag.get("center_gauss"), center_used=diag.get("center_used"), dropped=None,
                corrs=out["corrs"], noises=out["noises"], peaks=out["peaks"])
@@ -117,7 +117,7 @@ def _chunk(args) -> Dict:
 
 
 def run_side(side: str, cut_path: str, n_all: int, use: Sequence[int], rows: Sequence[Dict], st: Dict,
-             out_dir: str, prefix: str, log=print) -> Dict:
+             out_dir: str, prefix: str, log=print, cn: int = 1) -> Dict:
     """Make one aperture's products.
 
     Parameters
@@ -140,6 +140,8 @@ def run_side(side: str, cut_path: str, n_all: int, use: Sequence[int], rows: Seq
         Product prefix, ``<dataset>_<side>``.
     log : callable, default print
         Progress output.
+    cn : int, default 1
+        Cube number in the product names: 1, or with ``split_nods`` 1 for nod A and 2 for nod B.
 
     Returns
     -------
@@ -148,6 +150,8 @@ def run_side(side: str, cut_path: str, n_all: int, use: Sequence[int], rows: Seq
         (first and last coadd of each) and ``kept_coadds`` (the coadds the pre-clean kept, in the
         order they were binned, ``prebin`` at a time within each chunk).
     """
+    if cn != 1:                                  # reduce_nomic keeps thresholds per cube; both nods use cube 1's
+        st = {**st, **{q[:-1] + str(cn): v for q, v in st.items() if q.endswith("_1")}}
     r = int(st["radius"])
     mm = np.memmap(cut_path, np.float32, "r", shape=(n_all, 2 * r, 2 * r))
     with warnings.catch_warnings():
@@ -163,7 +167,7 @@ def run_side(side: str, cut_path: str, n_all: int, use: Sequence[int], rows: Seq
     if len(chunks) > 1 and len(chunks[-1]) < k // 4:      # fold a short last chunk into the one before
         chunks[-2] += chunks.pop()
     tasks = [(c, cut_path, n_all, ch, [rows[i]["angle"] for i in ch], [rows[i]["exptime_s"] for i in ch],
-              [rows[i]["n"] for i in ch], ref, st) for c, ch in enumerate(chunks)]
+              [rows[i]["n"] for i in ch], ref, st, cn) for c, ch in enumerate(chunks)]
     ctx = mp.get_context("spawn")
     res: List[Dict] = []
     with ProcessPoolExecutor(max_workers=max(1, min(st["workers"], len(tasks))), mp_context=ctx) as ex:
@@ -171,7 +175,7 @@ def run_side(side: str, cut_path: str, n_all: int, use: Sequence[int], rows: Seq
             res.append(rr)
             log(f"  {side}: chunk {j}/{len(tasks)}: {rr['n_in']} coadds, {len(rr['bad'])} pre-clean rejects"
                 + (f", dropped: {rr['dropped']}" if rr["dropped"] else ""))
-    summ = write_cube_products(res, 1, st, out_dir, prefix, side)
+    summ = write_cube_products(res, cn, st, out_dir, prefix, side)
     by_c = {rr["chunk"]: set(rr["bad"]) for rr in res}
     summ["kept_coadds"] = [int(ch[j]) for c, ch in enumerate(chunks) for j in range(len(ch)) if j not in by_c[c]]
     summ["fwhm_px"] = fwhm

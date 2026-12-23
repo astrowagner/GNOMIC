@@ -86,7 +86,8 @@ def check_figure(out: str, st: Dict, rows: Sequence[Dict], found: Sequence[List]
             im = ax.imshow(np.log10(np.clip(psf[r - h:r + h, r - h:r + h], 1e-4, None)), cmap="inferno",
                            vmin=-4, vmax=0, extent=(-h, h, -h, h))
             fig.colorbar(im, ax=ax, shrink=0.8, label="Log10 (Peak = 1)")
-            ax.set_title(f"Median PSF {side.upper()}, FWHM {pstate.get(side, {}).get('fwhm_px', float('nan')):.1f} px")
+            key = side if side in pstate else f"{side}_A"       # with split_nods, cube 1 is nod A
+            ax.set_title(f"Median PSF {key.upper()}, FWHM {pstate.get(key, {}).get('fwhm_px', float('nan')):.1f} px")
             ax.set_xlabel("ΔX (px)")
             ax.set_ylabel("ΔY (px)")
         else:

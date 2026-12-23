@@ -100,6 +100,7 @@ GNOMIC_DEFAULTS: Dict[str, Any] = {
     "sides": None,              # aperture names in product files; default SX, DX for 2 stars, else s1, s2, ...
     "radius": 200,              # half size of the cut, pixels
     "fwhm_px": None,            # PSF FWHM for the align reference, pixels; None = measured
+    "split_nods": False,        # align, select and bin each nod position by itself: cube 1 is nod A (the larger X), cube 2 nod B
     "chunk": 200,               # coadds per chunk (each chunk is aligned and centered on its own median)
     "prebin": 10,               # coadds per binned frame (10 x 1.2 s = 12 s)
     "pre_corr_thresh_1": 0.90,  # pre-clean thresholds (reduce_nomic's are 0.99, 1.05 and 0.95)

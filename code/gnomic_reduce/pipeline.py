@@ -22,7 +22,7 @@ import json
 import os
 import sys
 import time
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from astropy.io import fits
@@ -214,6 +214,48 @@ def set_aside(out: str, stage: str, log=print) -> str:
 
 SEED_FILES = ("state_inventory.json", "state_coadd.json", "state_stars.json", "state_angles.json", "aperture_split.json",
               "bad_frame.npy", "dark_frame.npy", "star_bg.npy", "allowed.npy")
+
+
+def nod_groups(side: str, use: Sequence[int], x: Sequence[float], mains: Sequence[Sequence[float]], st: Dict,
+               log=print) -> List[Tuple[str, List[int]]]:
+    """One aperture's coadds, whole or split by nod position.
+
+    Parameters
+    ----------
+    side : str
+        Aperture name.
+    use : sequence of int
+        Its coadds with a good image, background and angle.
+    x : sequence of float
+        Its star's X in every coadd, px.
+    mains : sequence of [x, y, images]
+        Its main positions (``stars.aperture_good``).
+    st : dict
+        Setting ``split_nods``.
+    log : callable, default print
+        Progress output.
+
+    Returns
+    -------
+    groups : list of (str, list of int)
+        ``[(side, use)]``; with ``split_nods``, ``<side>_A`` (the larger X) and ``<side>_B``, as
+        reduce_nomic names a side's two positions, split halfway between the outermost main positions.
+
+    Raises
+    ------
+    ValueError
+        With ``split_nods``, when either position has fewer than 2 x ``prebin`` coadds.
+    """
+    if not st.get("split_nods"):
+        return [(side, list(use))]
+    xs = [float(m[0]) for m in mains]
+    mid = 0.5 * (min(xs) + max(xs))
+    a, b = [i for i in use if x[i] >= mid], [i for i in use if x[i] < mid]
+    if min(len(a), len(b)) < 2 * int(st["prebin"]):
+        raise ValueError(f"split_nods: {side} has {len(a)} coadds in nod A and {len(b)} in nod B")
+    log(f"  {side}: nod A (X about {np.median([x[i] for i in a]):.0f}) {len(a)} coadds, "
+        f"nod B (X about {np.median([x[i] for i in b]):.0f}) {len(b)}")
+    return [(f"{side}_A", a), (f"{side}_B", b)]
 
 
 def seed_from_base(base: str, out: str, log=print, st: Optional[Dict] = None) -> List[str]:
@@ -428,11 +470,13 @@ def run(st: Dict, resume: bool = False, stop_after: Optional[str] = None, redo_f
     pstate = _load(work, "products") or {}
     for k, side in enumerate(st["sides"][:int(st["n_stars"])]):
         log(f"products: {side}: {len(uses[k])} coadds with a good image, background and angle")
-        if side in pstate:
-            continue
-        pstate[side] = products.run_side(side, cut_paths[k], len(rows), uses[k], rows, st, out,
-                                         f"{st['dataset']}_{side}", log=log)
-        _save(work, "products", pstate)
+        for cn, (label, ii) in enumerate(nod_groups(side, uses[k], [f[k][0] if len(f) > k else np.nan for f in found],
+                                                    mains[k], st, log), 1):
+            if label in pstate:
+                continue
+            pstate[label] = products.run_side(label, cut_paths[k], len(rows), ii, rows, st, out,
+                                              f"{st['dataset']}_{side}", log=log, cn=cn)
+            _save(work, "products", pstate)
 
     # coadd table, summary, figure, MD5s
     import csv
