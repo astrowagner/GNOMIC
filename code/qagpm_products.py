@@ -129,7 +129,7 @@ def model_curve(offsets: np.ndarray, **stops: float) -> np.ndarray:
     return np.array(t) / (plain * aperture_weights(x, y, 0, 0, qt.SAMPLING)).sum()
 
 
-def measure_files(s: qt.MaskSequence, nums: Sequence[int], f0: float, a0: float) -> Tuple[List[Dict], Dict[int, np.ndarray], Dict[int, np.ndarray]]:
+def measure_files(s: qt.MaskSequence, nums: Sequence[int], f0: float, a0: float) -> Tuple[List[Dict], Dict[int, np.ndarray], Dict[int, np.ndarray], Dict[int, np.ndarray]]:
     """Fit and photometer files one by one.
 
     Parameters
@@ -151,8 +151,11 @@ def measure_files(s: qt.MaskSequence, nums: Sequence[int], f0: float, a0: float)
         Sky- and glow-subtracted images, ADU, NaN where the glow saturates and off the lit field.
     filled : dict of int to ndarray, shape (NY, BOX_NX)
         The same with the saturated pixels taken from the flux-fixed model.
+    shown : dict of int to ndarray, shape (NY, BOX_NX)
+        The same with the measured value in every pixel, for the figures. Where the glow saturates,
+        the star's light is not recorded, and the values are what is left of two saturated signals.
     """
-    rows, images, filled = [], {}, {}
+    rows, images, filled, shown = [], {}, {}, {}
     for n in nums:
         i = s.files(n, n)
         if not len(i):
@@ -167,12 +170,14 @@ def measure_files(s: qt.MaskSequence, nums: Sequence[int], f0: float, a0: float)
                          dx_centroid_px=o[0], dy_centroid_px=o[1], r_shape=np.hypot(*q) / LOD, r_fixed=np.hypot(*qf) / LOD,
                          t_shape=s.aperture(d, q, a, g)[0] / f0, t_fixed=s.aperture(d, qf, a0, gf)[0] / f0, flux=a / a0,
                          modeled=s.aperture(d, qf, a0, gf)[1]))
+        measured = d - gf * s.glow
         d = s.repair(d, qf, a0, gf)
+        shown[int(n)] = measured - np.median((measured - d)[~s.saturated])     # repair's sky level
         d[(s.y >= 1395) | (s.y <= 1015)] = np.nan
         filled[int(n)] = d.copy()
         d[s.saturated] = np.nan
         images[int(n)] = d
-    return rows, images, filled
+    return rows, images, filled, shown
 
 
 def combine(rows: Sequence[Dict]) -> List[Dict]:
@@ -247,19 +252,37 @@ def clean(img: np.ndarray, bad: np.ndarray) -> np.ndarray:
     -------
     out : ndarray, shape (ny, nx)
         Bad pixels replaced by the Gaussian-weighted mean of good ones (sigma 1.5 px), then pixels over
-        500 ADU from their 5 x 5 median by that median; NaN where under 5% of the weight is good.
+        500 ADU from their 5 x 5 median by that median. Bad pixels with under 5% of the weight good
+        keep their measured value.
     """
     w = ndimage.gaussian_filter((~bad).astype(np.float32), 1.5)
     f = ndimage.gaussian_filter(np.where(bad, 0, img).astype(np.float32), 1.5) / np.maximum(w, 1e-6)
     out = np.where(bad, f, img)
     med = ndimage.median_filter(out, 5)
-    return np.where(bad & (w <= 0.05), np.nan, np.where(np.abs(out - med) > 500, med, out))
+    return np.where(bad & (w <= 0.05), img, np.where(np.abs(out - med) > 500, med, out))
+
+
+def outline(ax, s: qt.MaskSequence, x: np.ndarray, y: np.ndarray) -> None:
+    """Draw a dotted line around the pixels that the mask's glow saturates.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Axes to draw on.
+    s : MaskSequence
+        The sequence, for its ``saturated`` pixels.
+    x, y : ndarray, shape (NY, BOX_NX)
+        Pixel coordinates in the axes' units.
+    """
+    level = ndimage.gaussian_filter(s.saturated.astype(float), 1.5)
+    ax.contour(x, y, level, levels=[0.5], colors="cyan", linewidths=0.7, linestyles=":")
 
 
 def plot_field(path: str, badpix: str, close: np.ndarray, out: str, star: Sequence[float], s: qt.MaskSequence) -> None:
     """Draw the full mask with the star off center, and a close-up with the background subtracted.
 
-    The left quadrants are divided by ``LEFT_GAIN`` and pixels outside the lit field are blanked.
+    The left quadrants are divided by ``LEFT_GAIN``. No pixel is blanked; a dotted line in the
+    close-up marks where the mask's glow saturates.
 
     Parameters
     ----------
@@ -286,12 +309,11 @@ def plot_field(path: str, badpix: str, close: np.ndarray, out: str, star: Sequen
     from matplotlib.patches import Circle, Rectangle
     x0, x1, y0, y1 = 470, 1520, 470, 1450
     raw = clean(np.load(path)["star"][y0:y1, x0:x1], np.load(badpix).astype(bool)[y0:y1, x0:x1]) / 1e3
-    yy, xx = np.mgrid[y0:y1, x0:x1]
+    xx = np.arange(x0, x1)
     raw = np.where(xx < 1024, raw / LEFT_GAIN, raw)
-    raw[(np.hypot(xx - 995, yy - 990) > 508) | (yy > 1410)] = 0
     fig = plt.figure(figsize=(7.1, 3.95))
     ax = [fig.add_axes([0.07, 0.235, 0.485, 0.755]), fig.add_axes([0.645, 0.235, 0.345, 0.755])]
-    cmap = plt.get_cmap("inferno").with_extremes(bad="0.35")
+    cmap = plt.get_cmap("inferno")
     im = ax[0].imshow(raw, origin="lower", extent=(x0 - 0.5, x1 - 0.5, y0 - 0.5, y1 - 0.5), cmap=cmap, vmin=2, vmax=12, interpolation="antialiased")
     hx, hy = 88, 108
     box = (s.mask[0] + 26 - hx, s.mask[1] + 38 - hy)
@@ -305,6 +327,7 @@ def plot_field(path: str, badpix: str, close: np.ndarray, out: str, star: Sequen
     jm = ax[1].imshow(np.clip(close, 0, None), origin="lower", cmap=cmap, norm=PowerNorm(0.5, 0, np.nanmax(close[s.r < 110])),
                       extent=(s.x.min() - 0.5, s.x.max() + 0.5, s.y.min() - 0.5, s.y.max() + 0.5), interpolation="antialiased")
     ax[1].set(xlim=(box[0], box[0] + 2 * hx), ylim=(box[1], box[1] + 2 * hy))
+    outline(ax[1], s, s.x, s.y)
     ax[1].plot(*s.mask, "+", color="cyan", ms=11, mew=1.5)
     ax[1].annotate("Mask Center", s.mask, (s.mask[0], s.mask[1] - 32), color="cyan", fontsize=8, ha="center")
     ax[1].add_patch(Circle(star, LOD, fill=False, ec="w", lw=1))
@@ -337,7 +360,7 @@ def plot_montage(s: qt.MaskSequence, rows: Sequence[Dict], images: Dict[int, np.
     rows : sequence of dict
         Per-file measurements.
     images : dict of int to ndarray
-        Images from ``measure_files``, and the reference image (star centered on the mask's
+        ``shown`` from ``measure_files``, and the reference image (star centered on the mask's
         position) under 0.
     out : str
         Output PNG.
@@ -358,7 +381,6 @@ def plot_montage(s: qt.MaskSequence, rows: Sequence[Dict], images: Dict[int, np.
     for a, n in zip(axes.flat, show):
         img = np.mean([images[k] for k in n], axis=0) if isinstance(n, tuple) else images[n]
         img = smooth(img, 1.5)
-        a.set_facecolor("0.5")
         im = a.imshow(np.clip(img / peak, 3e-3, None), origin="lower", extent=ext, cmap="inferno", norm=LogNorm(5e-3, 1), interpolation="nearest")
         a.set(xlim=(-1.15, 1.15), ylim=(-1.15, 1.15), xticks=(-1, 0, 1), yticks=(-1, 0, 1))
         if n == 0:
@@ -374,6 +396,7 @@ def plot_montage(s: qt.MaskSequence, rows: Sequence[Dict], images: Dict[int, np.
             a.set_title(f"{name}\n{'' if ok else '~'}{r:.1f} λ/D{t}", loc="left", fontsize=7)
             c = (v[f"dx_{k}_px"] * SCALE, v[f"dy_{k}_px"] * SCALE)
             a.plot(0, 0, "+", color="cyan", ms=8, mew=1.2)
+            outline(a, s, (s.x - s.mask[0]) * SCALE, (s.y - s.mask[1]) * SCALE)
         a.add_patch(Circle(c, LOD * SCALE, fill=False, ec="w", lw=0.9))
     fig.colorbar(im, cax=fig.add_axes([0.91, 0.2, 0.018, 0.6]), label="Flux / Unocculted Peak")
     fig.supxlabel("ΔX From Mask Center (arcsec)", fontsize=9, x=0.485, y=0.005)
@@ -571,24 +594,25 @@ def products(field_npz: str, badpix: str, out: str, cuts: Sequence[str]) -> None
     at_ref = float(np.median(np.interp(r_ref, grid, ideal)))
     curve = ideal / at_ref
     nums = [*range(1986, 1997), *range(SEQUENCE[0], SEQUENCE[1] + 1), *range(2207, 2238)]
-    rows, images, filled = measure_files(s, nums, f0, a0)
+    rows, images, filled, shown = measure_files(s, nums, f0, a0)
     dwells = combine(rows)
     good = [w for w in dwells if w["reliable"]]
     main_ = [w for w in dwells if w["first"] >= 2120 and w["last"] <= 2161]
     # Reference image: files 2118-2119, the star brought to the mask's position.
-    psf = []
+    psf, whole = [], []
     for (num, _), p in list(zip(qt.REFERENCE, pos))[2:]:
         d = s.subtract(int(s.files(num, num)[0]), p, 75)
         r = np.hypot(s.x - p[0], s.y - p[1])
         d = d - np.median(d[s.lit & (r > 75) & (r < 100)])
+        whole.append(_shift(d, p - s.mask))
         d[(s.y >= 1395) | (s.y <= 1015)] = np.nan
         psf.append((d, p))
-    images[0] = np.mean([_shift(d, p - s.mask) for d, p in psf], axis=0)
+    shown[0] = np.mean(whole, axis=0)
     star = s.mask + np.mean([(w["dx_shape_px"], w["dy_shape_px"]) for w in rows if FIELD[0] <= w["file"] <= FIELD[1]], axis=0)
-    close = np.mean([images[n] for n in range(FIELD[0], FIELD[1] + 1)], axis=0)
+    close = np.mean([shown[n] for n in range(FIELD[0], FIELD[1] + 1)], axis=0)
     style()
     plot_field(field_npz, badpix, close, os.path.join(out, "full_mask.png"), star, s)
-    plot_montage(s, rows, images, os.path.join(out, "scan_montage.png"))
+    plot_montage(s, rows, shown, os.path.join(out, "scan_montage.png"))
     plot_trajectory(rows, os.path.join(out, "trajectory.png"))
     plot_throughput(dwells, grid, curve, float(r_ref.mean()), os.path.join(out, "throughput.png"))
     plot_check(rows, os.path.join(out, "offset_check.png"))
