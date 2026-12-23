@@ -13,6 +13,9 @@ pixels kept as a mask). ``measure`` then, for every file:
 3. sums the flux within 1 lambda/D of that offset and divides it by the same sum with the star
    far off the mask, on the same detector quadrant.
 
+The mask's own glow saturates the detector at its center. Pixels where the star-free signal exceeds
+``GLOW_LIMIT`` are left out of the fits, and the photometry takes them from the fitted model.
+
 Outside about 1.5 lambda/D the two fits agree. Inside, offset and flux trade off against each other.
 
 Usage
@@ -48,6 +51,7 @@ DWELLS = ((2126, 2137), (2138, 2138), (2139, 2141), (2142, 2146), (2147, 2147), 
           (2153, 2156), (2157, 2161), (2162, 2163), (2207, 2237), (1986, 1986), (1987, 1996))
 SAMPLING = 8                             # model pixels per lambda/D
 HALF = 72                                # model half size, model pixels
+GLOW_LIMIT = 10000.0                     # star-free raw signal above which pixels are not used, ADU
 
 
 def _cut(args: Tuple[str, str]) -> Tuple[int, str, np.ndarray]:
@@ -218,6 +222,8 @@ class MaskSequence:
         r = np.hypot(self.x - MASK_GUESS[0], self.y - MASK_GUESS[1])
         self.mask = center(glow - np.median(glow[(r > 45) & (r < 65)]), self.x, self.y, MASK_GUESS, 22)
         self.r = np.hypot(self.x - self.mask[0], self.y - self.mask[1])
+        self.saturated = (ndimage.gaussian_filter(glow, 1.5) > GLOW_LIMIT) & (self.r < 45)
+        self.good &= ~self.saturated
         ring = (self.r > 45) & (self.r < 75)
         a = np.stack([np.ones_like(self.x), self.x - self.mask[0], self.y - self.mask[1]])
         c = np.linalg.lstsq(a[:, ring].T, glow[ring], rcond=None)[0]
@@ -354,8 +360,8 @@ class MaskSequence:
         c, _ = solve(best.x)
         return best.x, float(c[0]), float(c[1])
 
-    def aperture(self, d: np.ndarray, q: Sequence[float], g: float) -> float:
-        """Flux within 1 lambda/D of an offset, the glow term removed.
+    def repair(self, d: np.ndarray, q: Sequence[float], a: float, g: float) -> np.ndarray:
+        """Remove the glow term and take the saturated pixels from the fitted star.
 
         Parameters
         ----------
@@ -363,17 +369,44 @@ class MaskSequence:
             Sky-subtracted image.
         q : sequence of float
             Offset (dx, dy), px.
-        g : float
-            Glow term's peak, ADU.
+        a, g : float
+            Star flux and glow term's peak from ``fit``.
+
+        Returns
+        -------
+        out : ndarray, shape (NY, BOX_NX)
+            Image above the median at 75-105 px from the mask, ADU.
+        """
+        d = d - g * self.glow
+        r = np.hypot(self.x - self.mask[0] - q[0], self.y - self.mask[1] - q[1])
+        d = d - np.median(d[self.lit & (self.r > 75) & (self.r < 105) & (r > 60)])
+        k = self.saturated
+        d[k] = a * self.star(q[0], q[1], self.x[k], self.y[k])
+        return d
+
+    def aperture(self, d: np.ndarray, q: Sequence[float], a: float, g: float) -> Tuple[float, float]:
+        """Flux within 1 lambda/D of an offset.
+
+        Parameters
+        ----------
+        d : ndarray, shape (NY, BOX_NX)
+            Sky-subtracted image.
+        q : sequence of float
+            Offset (dx, dy), px.
+        a, g : float
+            Star flux and glow term's peak from ``fit``.
 
         Returns
         -------
         f : float
-            Sum above the median at 75-105 px from the mask, ADU.
+            Sum over the repaired image, ADU.
+        m : float
+            Fraction of the sum taken from the model.
         """
-        d = d - g * self.glow
-        r = np.hypot(self.x - self.mask[0] - q[0], self.y - self.mask[1] - q[1])
-        return float((d[r < LOD] - np.median(d[self.lit & (self.r > 75) & (self.r < 105) & (r > 60)])).sum())
+        d = self.repair(d, q, a, g)
+        k = np.hypot(self.x - self.mask[0] - q[0], self.y - self.mask[1] - q[1]) < LOD
+        f = float(d[k].sum())
+        return f, float(d[k & self.saturated].sum()) / f
 
     def reference(self, num: int, guess: Sequence[float]) -> Tuple[float, float]:
         """The star's flux far off the mask.
@@ -442,7 +475,7 @@ def measure(paths: Sequence[str], out: str) -> List[Dict]:
             st = [o, 0.6 * o] if np.hypot(*o) > 8 else [(5, 5), (-6, -8), (5, -8), (-5, 6)]
             q, a, g = s.fit(d, st)
             qf, _, gf = s.fit(d, [q, 0.7 * q, (4, -6), (-4, 6)], a0)
-            v.append((np.hypot(*q) / LOD, np.hypot(*qf) / LOD, s.aperture(d, q, g) / f0, s.aperture(d, qf, gf) / f0, a / a0))
+            v.append((np.hypot(*q) / LOD, np.hypot(*qf) / LOD, s.aperture(d, q, a, g)[0] / f0, s.aperture(d, qf, a0, gf)[0] / f0, a / a0))
         m, e = np.mean(v, axis=0).tolist(), np.std(v, axis=0).tolist()
         rows.append(dict(first_file=lo, last_file=hi, n_files=len(v), r_shape_lamD=round(m[0], 3), r_fluxfixed_lamD=round(m[1], 3),
                          T_shape=round(m[2], 3), T_fluxfixed=round(m[3], 3), sd_T_shape=round(e[2], 3), sd_T_fluxfixed=round(e[3], 3),

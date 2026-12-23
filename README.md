@@ -22,6 +22,7 @@ Data assessment and reduction code for GNOMIC, the upgraded LBTI/NOMIC 10 µm ca
 | `code/check_angles.py` | Checks computed parallactic angles against LBT_PARA/LBT_PAE, from headers. |
 | `code/check_linearity.py` | Checks a bright star for saturation and nonlinearity against a fainter one of the same night. |
 | `code/qagpm_throughput.py` | Off-axis throughput of a Q-AGPM mask from files in which the star is stepped onto it. |
+| `code/qagpm_products.py` | Figures, tables and off-axis PSF library of the Q-AGPM throughput write-up. |
 
 ### Assess the Data
 
