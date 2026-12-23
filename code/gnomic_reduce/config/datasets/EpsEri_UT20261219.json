@@ -4,12 +4,15 @@
   "kind": "SCIENCE",
   "target": "EpsEri",
   "ut": "20261219",
-  "files": [1, 1376],
+  "files": [
+   1,
+   2178
+  ],
   "dark": "/Volumes/RAID64TB/GNOMIC/reduction/calib_UT20261219/gnomic_master_dark_UT20261219.fits",
   "badpix": "/Volumes/RAID64TB/GNOMIC/reduction/calib_UT20261219/gnomic_badpix_UT20261219.fits",
   "ra_hours": 3.548845822,
   "dec_deg": -9.458258667,
   "pa_source": "auto"
  },
- "notes": "Eps Eri, night of UT 2026-12-19 (Friday): files 1-1376, 100 frames each at 11.86 ms exposure, 12 ms period, full frames, 04:08-06:03 UTC. Headers carry no LBT_PARA: angles are computed. Coordinates: ICRS J2000 03 32 55.84496 -09 27 29.7312 (Wikipedia infobox citing SIMBAD, 2026-12-20)."
+ "notes": "Eps Eri, night of UT 2026-12-19 (Friday): files 1-2178, 100 frames each at 11.86 ms exposure, 12 ms period, full frames, 04:08:47-07:24:47 UTC (DATE-OBS of files 1 and 2178; files 1376-1377 are 4 s apart, so the first assessment's end at 1376 was where the download then stopped). Headers carry no LBT_PARA: angles are computed. Coordinates: ICRS J2000 03 32 55.84496 -09 27 29.7312 (Wikipedia infobox citing SIMBAD, 2026-12-20)."
 }
