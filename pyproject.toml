@@ -13,8 +13,15 @@ dependencies = [
     "reduce_nomic @ git+https://github.com/astrowagner/reduce_nomic@1063937f1fcc13c49f1dca2dbe31a78dfdcbf36d",
 ]
 
+[project.optional-dependencies]
+kliptpe = [
+    "klip-tpe[plots] @ git+https://github.com/astrowagner/KLIP-TPE@21d1805c744dbe1c08a0b288e77f105fc4ef6752",
+    "opencv-python-headless>=5; platform_machine == 'arm64' or sys_platform == 'linux'",
+]
+
 [project.scripts]
 reduce-gnomic = "gnomic_reduce.cli:main_entry"
+klip-tpe-gnomic = "gnomic_reduce.kliptpe:main_entry"
 
 [tool.setuptools]
 package-dir = {"" = "code"}

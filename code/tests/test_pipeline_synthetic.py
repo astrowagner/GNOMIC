@@ -182,13 +182,13 @@ def main():
     # star finding with a field stop brighter than the star (as on sky, UT 2026-12-19)
     from gnomic_reduce.config import load_settings
     from gnomic_reduce.stars import allowed_region, find_stars
-    st0 = load_settings(None, {"n_stars": 1})
+    st0 = load_settings(None, {"n_stars": 1, "star_fwhm_min": 3.0})   # the synthetic stars are 8 px wide
     yy, xx = np.mgrid[0:800, 0:1000]
     lit = (xx - 500) ** 2 + (yy - 400) ** 2 <= 330 ** 2
     img = np.where(lit, 9000.0, 800.0) + rng.normal(0, 20, (800, 1000))
     img += synthetic.gauss(800, 1000, 620.0, 470.0, 8.0, 1500.0)
     img[rng.random(img.shape) < 0.3] = np.nan
-    plain = find_stars(img, st0)
+    plain = find_stars(img, dict(st0, star_fwhm_min=0))      # the control, without the hot-pixel rule
     reg = find_stars(img, st0, allowed_region(img, st0))
     assert plain and np.hypot(plain[0][0] - 620, plain[0][1] - 470) > 20, plain
     assert reg and np.hypot(reg[0][0] - 620, reg[0][1] - 470) < 1.0, reg
@@ -363,7 +363,7 @@ def main():
         "data_root": data, "out_root": os.path.join(work, "reduction"), "folder": "NIGHT", "kind": "SCIENCE",
         "target": "Synth", "ut": "20261219", "dark": os.path.join(calib, "gnomic_master_dark_SYN.fits"),
         "badpix": os.path.join(calib, "gnomic_badpix_SYN.fits"), "ra_hours": ra_h, "dec_deg": dec_d,
-        "coadd": 10, "n_stars": 2, "radius": 128, "chunk": 16, "prebin": 2, "bg_n": 3, "workers": 2}}
+        "coadd": 10, "n_stars": 2, "star_fwhm_min": 3.0, "radius": 128, "chunk": 16, "prebin": 2, "bg_n": 3, "workers": 2}}
     ds_path = os.path.join(work, "Synth_UT20261219.json")
     json.dump(ds, open(ds_path, "w"))
     assert cli_main([ds_path]) == 0

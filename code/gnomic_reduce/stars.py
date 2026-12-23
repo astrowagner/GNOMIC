@@ -88,7 +88,7 @@ def allowed_region(med: np.ndarray, st: Dict) -> np.ndarray:
     med : ndarray, shape (ny, nx)
         Median of several coadds, NaN at bad pixels.
     st : dict
-        Settings ``field_frac``, ``field_margin``, ``star_guess``, ``star_search_r``.
+        Settings ``field_frac``, ``field_margin``, ``star_guess``, ``star_search_r``, ``bg_exclude_y``.
 
     Returns
     -------
@@ -96,7 +96,8 @@ def allowed_region(med: np.ndarray, st: Dict) -> np.ndarray:
         The lit field (the median smoothed by a Gaussian of sigma 4 px, NaN-aware, above
         ``field_frac`` of the way from its 5th to its 95th percentile), less ``field_margin``
         pixels next to any unlit pixel or the frame's edge; with ``star_guess`` (a list of [x, y]), only its part within
-        ``star_search_r`` of a guess.
+        ``star_search_r`` of a guess. The rows ``bg_exclude_y`` (the crossed field stops) are
+        left out: their edges move, and leave residuals brighter than a star.
     """
     ny, nx = med.shape
     sm = nblur(med, 4.0)
@@ -113,6 +114,9 @@ def allowed_region(med: np.ndarray, st: Dict) -> np.ndarray:
         for gx, gy in st["star_guess"]:
             near |= (xx - gx) ** 2 + (yy - gy) ** 2 <= float(st["star_search_r"]) ** 2
         allowed &= near
+    if st.get("bg_exclude_y"):
+        lo_y, hi_y = st["bg_exclude_y"]
+        allowed[max(int(lo_y), 0):max(int(hi_y), 0)] = False
     return allowed
 
 
@@ -154,7 +158,7 @@ def find_stars(img: np.ndarray, st: Dict, allowed: np.ndarray = None) -> List[Tu
         Coadd in D, NaN at bad pixels.
     st : dict
         Settings ``n_stars``, ``star_hp_sigma``, ``star_smooth_sigma``, ``star_min_sep``,
-        ``star_snr_min``.
+        ``star_snr_min``, ``star_fwhm_min``.
     allowed : ndarray of bool, shape (ny, nx), optional
         Where peaks may be (``allowed_region``); default everywhere. The noise is measured
         there too.
@@ -164,7 +168,8 @@ def find_stars(img: np.ndarray, st: Dict, allowed: np.ndarray = None) -> List[Tu
     stars : list of (x, y, snr, peak)
         Up to ``n_stars`` images ordered by x (``run`` adds each image's FWHM as a fifth value): position in the coadd's pixels (the 3 x 3
         intensity-weighted centroid of the smoothed peak), peak S/N and peak value of the
-        smoothed high-passed image.
+        smoothed high-passed image. A peak whose FWHM (``image_fwhm``) is below
+        ``star_fwhm_min`` is a hot pixel and is passed over.
     """
     hp = img - nblur(img, float(st["star_hp_sigma"]))
     s = nblur(hp, float(st["star_smooth_sigma"]))
@@ -175,7 +180,10 @@ def find_stars(img: np.ndarray, st: Dict, allowed: np.ndarray = None) -> List[Tu
     work = np.where(np.isfinite(s), s, -np.inf)
     ny, nx = s.shape
     out = []
-    for _ in range(int(st["n_stars"])):
+    fmin = float(st.get("star_fwhm_min") or 0.0)
+    for _ in range(int(st["n_stars"]) + 50):               # 50: most hot pixels passed over
+        if len(out) == int(st["n_stars"]):
+            break
         k = int(np.argmax(work))
         y, x = divmod(k, nx)
         pk = float(work[y, x])
@@ -187,8 +195,12 @@ def find_stars(img: np.ndarray, st: Dict, allowed: np.ndarray = None) -> List[Tu
         tot = box.sum()
         cx = float((box * bx).sum() / tot) if tot > 0 else float(x)
         cy = float((box * by).sum() / tot) if tot > 0 else float(y)
-        out.append((cx, cy, pk / noise, pk))
         r = float(st["star_min_sep"])
+        f = image_fwhm(img, cx, cy) if fmin > 0 else float("nan")
+        if np.isfinite(f) and f < fmin:                    # sharper than diffraction allows: a hot pixel
+            r = 3.0 * float(st["star_smooth_sigma"]) + 2.0
+        else:
+            out.append((cx, cy, pk / noise, pk))
         ya, yb, xa, xb = max(int(y - r), 0), min(int(y + r) + 1, ny), max(int(x - r), 0), min(int(x + r) + 1, nx)
         dy, dx = np.mgrid[ya:yb, xa:xb]
         disk = (dy - y) ** 2 + (dx - x) ** 2 <= r * r

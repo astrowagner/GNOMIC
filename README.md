@@ -111,7 +111,23 @@ To see which pixels make and judge one coadd's background (the target, its backg
 python3 show_background_regions.py /Volumes/RAID64TB/GNOMIC/reduction/Procyon_UT20261219 [--target IDX] [--window 10] [--min-frames 1000]
 ```
 
-### 4. Angle Check From Headers
+### 4. KLIP-TPE
+
+`klip-tpe-gnomic` (`code/gnomic_reduce/kliptpe.py`) runs [KLIP-TPE](https://github.com/astrowagner/KLIP-TPE) on a finished reduction folder, with SX and DX as two partitions. It takes reduce_nomic's products as reduce_nomic hands them to KLIP-TPE: every binned frame, reduce_nomic's frame tags for the frame selection, the parallactic angles and the clean median PSF. Install it in its own environment, so that a reduction in progress is not disturbed:
+
+```
+python3 -m venv ~/venvs/gnomic-kliptpe
+~/venvs/gnomic-kliptpe/bin/python -m pip install -e "$HOME/code/GNOMIC[kliptpe]"
+~/venvs/gnomic-kliptpe/bin/klip-tpe-gnomic /Volumes/RAID64TB/GNOMIC/reduction/Procyon_UT20261219 --workers 12 --use-contrast 3e-3 5e-4 5e-4
+```
+
+- **Output:** `<reduction>/klip_tpe/run_<TAG>/` (`--tag`, default `adi`). An existing run is never written over; `--resume` goes on with it after a stop.
+- **Test:** `--smoke` makes 6 evaluations of the first annulus in `smoke_<TAG>/`.
+- **Annuli:** `--ann-arcsec`, default 0, 0.7, 1.5 and 1.9 arcsec. The outer edge plus half the widest high-pass must stay within the 200 px half frame.
+- **Plate scale:** `--pxscale`, default 0.01074 arcsec per px (NOMIC's, scaled by the pixel sizes), not measured on sky.
+- **Other KLIP-TPE options** go after `--`.
+
+### 5. Angle Check From Headers
 
 ```
 python3 check_angles.py Castor_UT20261220
@@ -123,6 +139,7 @@ This compares LBT_PARA and LBT_PAE with angles computed from DATE-OBS and DATE-E
 
 ```
 python3 code/tests/test_pipeline_synthetic.py [WORK_DIR]
+python3 code/tests/check_find_stars.py                    # the star finder against hot pixels and the field stops
 ```
 
 The test builds a synthetic night and runs the mask and the reduction on it, checking:

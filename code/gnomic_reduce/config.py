@@ -57,6 +57,7 @@ GNOMIC_DEFAULTS: Dict[str, Any] = {
     "nod_min_coadds": 3,        # a nod position needs this many coadds; others are strays (dropped)
     "pos_tol": 30.0,            # an aperture's image is good only within this many px of one of its main positions
     "main_pos_frac": 0.05,      # a main position holds at least this share of the aperture's images
+    "star_fwhm_min": 8.0,       # a peak sharper than this (px) is a hot pixel, not a star (lambda/D is about 25 px at 11 um)
     "fwhm_max_ratio": 1.5,      # an image is good only with FWHM at most this times the aperture's median FWHM
     "split_margin": 40.0,       # images within this many px of the SX/DX split are not stars
     "static_px": 0.1,           # 3+ images at one place scattering less than this (px), and faint, are a field feature
