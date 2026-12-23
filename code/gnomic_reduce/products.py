@@ -5,19 +5,23 @@ reduce_nomic splits a night into chunks of ``frame_limit`` frames. Each chunk is
 Gaussian reference with the measured FWHM (``geometry.align_cube``), centered on its median
 (``geometry.center_cube``), pre-cleaned, peak-scaled and pre-binned
 (``pipeline.preclean_and_bin``). The chunks' results go to reduce_nomic's
-``pipeline.write_cube_products``, which replaces interior NaNs, runs the clean and writes every
-product under reduce_nomic's names with ``<dataset>_<side>`` as the prefix and cube number 1.
+``pipeline.write_cube_products``, which fills small NaN holes (``fill_small_holes``; the masked
+parts of a cut stay NaN), runs the clean and writes every product under reduce_nomic's names with
+``<dataset>_<side>`` as the prefix and cube number 1, or 1 and 2 for nods A and B (``split_nods``).
 """
 from __future__ import annotations
 
 import multiprocessing as mp
 import warnings
 from concurrent.futures import ProcessPoolExecutor
+from contextlib import contextmanager
 from typing import Dict, List, Optional, Sequence
 
 import numpy as np
+from scipy import ndimage
 
 from reduce_nomic import geometry, idl
+from reduce_nomic.idl import FixPix
 from reduce_nomic.pipeline import preclean_and_bin, write_cube_products
 
 
@@ -116,6 +120,60 @@ def _chunk(args) -> Dict:
     return res
 
 
+def fill_small_holes(frame: np.ndarray, max_px: int = 100) -> np.ndarray:
+    """Fill a binned frame's small NaN holes and leave its masked regions NaN.
+
+    Parameters
+    ----------
+    frame : ndarray, shape (ny, nx)
+        Binned frame.
+    max_px : int, default 100
+        Largest connected NaN region that counts as a hole, px. A larger one was masked on purpose
+        (``background.cut_mask``) and holds no sky.
+
+    Returns
+    -------
+    out : ndarray, shape (ny, nx)
+        A copy, the holes filled with reduce_nomic's ``FixPix`` from the pixels around them.
+    """
+    out = np.array(frame, copy=True)
+    lab, n = ndimage.label(~np.isfinite(out))
+    if n == 0:
+        return out
+    size = np.bincount(lab.ravel())
+    for j, box in enumerate(ndimage.find_objects(lab), 1):
+        if size[j] > max_px:
+            continue
+        win = tuple(slice(max(b.start - 12, 0), b.stop + 12) for b in box)
+        sub = frame[win]
+        ok = np.isfinite(sub)
+        if not ok.any():
+            continue
+        hole = lab[win] == j
+        out[win][hole] = FixPix(ok.astype(np.uint8)).apply(np.array(sub, copy=True))[hole]
+    return out
+
+
+@contextmanager
+def small_holes_only():
+    """Make reduce_nomic's product writer fill small holes only, inside a ``with`` block.
+
+    Yields
+    ------
+    None
+        Within the block ``reduce_nomic.binning.replace_interior_nans`` is ``fill_small_holes``.
+        reduce_nomic's own version fills every NaN inside the outermost good rows and columns,
+        which would put interpolated values into the masked parts of a cut.
+    """
+    from reduce_nomic import binning
+    old = binning.replace_interior_nans
+    binning.replace_interior_nans = fill_small_holes
+    try:
+        yield
+    finally:
+        binning.replace_interior_nans = old
+
+
 def run_side(side: str, cut_path: str, n_all: int, use: Sequence[int], rows: Sequence[Dict], st: Dict,
              out_dir: str, prefix: str, log=print, cn: int = 1) -> Dict:
     """Make one aperture's products.
@@ -175,7 +233,8 @@ def run_side(side: str, cut_path: str, n_all: int, use: Sequence[int], rows: Seq
             res.append(rr)
             log(f"  {side}: chunk {j}/{len(tasks)}: {rr['n_in']} coadds, {len(rr['bad'])} pre-clean rejects"
                 + (f", dropped: {rr['dropped']}" if rr["dropped"] else ""))
-    summ = write_cube_products(res, cn, st, out_dir, prefix, side)
+    with small_holes_only():
+        summ = write_cube_products(res, cn, st, out_dir, prefix, side)
     by_c = {rr["chunk"]: set(rr["bad"]) for rr in res}
     summ["kept_coadds"] = [int(ch[j]) for c, ch in enumerate(chunks) for j in range(len(ch)) if j not in by_c[c]]
     summ["fwhm_px"] = fwhm

@@ -152,6 +152,7 @@ This compares LBT_PARA and LBT_PAE with angles computed from DATE-OBS and DATE-E
 ```
 python3 code/tests/test_pipeline_synthetic.py [WORK_DIR]
 python3 code/tests/check_find_stars.py                    # the star finder against hot pixels and the field stops
+python3 code/tests/check_masked_cuts.py                  # masked parts of a cut stay NaN
 ```
 
 The test builds a synthetic night and runs the mask and the reduction on it, checking:
