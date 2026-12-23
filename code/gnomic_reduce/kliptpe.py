@@ -29,9 +29,11 @@ Usage
                     [--sides SX DX] [--ann-arcsec 0 0.7 1.5 1.9] [--n-iter N ...] [--n-init N ...]
                     [--use-contrast C ...] [--pxscale S] [--lam M] [--dry-run] [-- KLIP-TPE OPTIONS]
 
-``REDUCTION`` is a finished ``reduce-gnomic`` output folder. The run goes to
-``REDUCTION/klip_tpe/run_<TAG>``; ``--smoke`` makes a 6-evaluation test of the first annulus in
-``smoke_<TAG>``, and ``--resume`` goes on with ``run_<TAG>`` from its checkpoint. Options after
+``REDUCTION`` is a finished ``reduce-gnomic`` output folder, such as ``Procyon_UT20261219``. The run
+goes to ``REDUCTION/klip_tpe/run_<REDUCTION's name>_<TAG>``, so that the live window, which KLIP-TPE
+titles with the run folder's name, names the target. ``--smoke`` makes a 6-evaluation test of the
+first annulus in ``smoke_...``, and ``--resume`` goes on with the run from its checkpoint (also one
+named ``run_<TAG>``, as runs were before 2026-12-23). Options after
 ``--`` go to klip-tpe unchanged, after this command's own.
 """
 from __future__ import annotations
@@ -301,7 +303,11 @@ def main(argv: Sequence[str]) -> int:
     except (FileNotFoundError, KeyError) as exc:
         print(f"{red}: not a finished reduce-gnomic folder ({exc})", file=sys.stderr)
         return 2
-    run_dir = os.path.join(red, "klip_tpe", ("smoke_" if a.smoke else "run_") + a.tag)
+    kind = "smoke_" if a.smoke else "run_"
+    run_dir = os.path.join(red, "klip_tpe", f"{kind}{os.path.basename(red)}_{a.tag}")
+    old_dir = os.path.join(red, "klip_tpe", kind + a.tag)            # the name without the target
+    if a.resume and not os.path.isdir(run_dir) and os.path.isdir(old_dir):
+        run_dir = old_dir
     if a.resume and not os.path.isdir(run_dir):
         print(f"{run_dir}: no run to resume", file=sys.stderr)
         return 2

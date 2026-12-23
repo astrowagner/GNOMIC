@@ -122,8 +122,8 @@ python3 -m venv ~/venvs/gnomic-kliptpe
 ~/venvs/gnomic-kliptpe/bin/klip-tpe-gnomic /Volumes/RAID64TB/GNOMIC/reduction/Procyon_UT20261219 --workers 12 --use-contrast 3e-3 5e-4 5e-4
 ```
 
-- **Output:** `<reduction>/klip_tpe/run_<TAG>/` (`--tag`, default `adi`). An existing run is never written over; `--resume` goes on with it after a stop.
-- **Test:** `--smoke` makes 6 evaluations of the first annulus in `smoke_<TAG>/`.
+- **Output:** `<reduction>/klip_tpe/run_<reduction's name>_<TAG>/` (`--tag`, default `adi`), such as `run_Procyon_UT20261219_adi`. The live window's title is this name. An existing run is never written over; `--resume` goes on with it after a stop.
+- **Test:** `--smoke` makes 6 evaluations of the first annulus in `smoke_<reduction's name>_<TAG>/`.
 - **Annuli:** `--ann-arcsec`, default 0, 0.7, 1.5 and 1.9 arcsec. The outer edge plus half the widest high-pass must stay within the 200 px half frame.
 - **Plate scale:** `--pxscale`, default 0.01074 arcsec per px (NOMIC's, scaled by the pixel sizes), not measured on sky.
 - **Other KLIP-TPE options** go after `--`.
