@@ -16,7 +16,9 @@ dependencies = [
 [project.optional-dependencies]
 kliptpe = [
     "klip-tpe[plots] @ git+https://github.com/astrowagner/KLIP-TPE@21d1805c744dbe1c08a0b288e77f105fc4ef6752",
-    "opencv-python-headless>=5; platform_machine == 'arm64' or sys_platform == 'linux'",
+    # Python 3.9's newest astropy (6.0.1) needs numpy 1.x, which OpenCV 5 does not take; without OpenCV, klip-tpe rotates with scipy
+    "numpy<2; python_version < '3.10'",
+    "opencv-python-headless>=5; python_version >= '3.10' and (platform_machine == 'arm64' or sys_platform == 'linux')",
 ]
 
 [project.scripts]

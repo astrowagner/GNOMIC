@@ -117,6 +117,7 @@ python3 show_background_regions.py /Volumes/RAID64TB/GNOMIC/reduction/Procyon_UT
 
 ```
 python3 -m venv ~/venvs/gnomic-kliptpe
+~/venvs/gnomic-kliptpe/bin/python -m pip install --upgrade pip      # pip before 21.3 cannot install from a pyproject.toml in place
 ~/venvs/gnomic-kliptpe/bin/python -m pip install -e "$HOME/code/GNOMIC[kliptpe]"
 ~/venvs/gnomic-kliptpe/bin/klip-tpe-gnomic /Volumes/RAID64TB/GNOMIC/reduction/Procyon_UT20261219 --workers 12 --use-contrast 3e-3 5e-4 5e-4
 ```

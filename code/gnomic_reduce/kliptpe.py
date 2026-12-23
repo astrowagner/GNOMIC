@@ -11,7 +11,8 @@ read from the folder that ``reduce-gnomic`` wrote, one partition per aperture:
   ``PSF_HALF_ARCSEC``, as the injection template. The frames are peak-scaled as the PSF is, so a
   contrast is a ratio to the star's flux in that box.
 
-The star is at (``XCEN``, ``YCEN``) of the cube's header. NaN pixels stay NaN (KLIP-TPE takes them
+The derotated images have north up and east left, which takes a detector with the sky's parity (the
+observer's recollection, 2026-12-23; not checked on a known binary). The star is at (``XCEN``, ``YCEN``) of the cube's header. NaN pixels stay NaN (KLIP-TPE takes them
 as no data), and frames whose star lies more than ``MAX_OFFSET_PX`` from the center are left out.
 
 Everything else is KLIP-TPE's own ``generic`` command, run with these loaders and with two ranges
