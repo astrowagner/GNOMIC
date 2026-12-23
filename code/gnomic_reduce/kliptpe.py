@@ -16,24 +16,31 @@ The derotated images have north up and east left, which takes a detector with th
 observer's recollection, 2026-12-23; not checked on a known binary). The star is at (``XCEN``, ``YCEN``) of the cube's header. NaN pixels stay NaN (KLIP-TPE takes them
 as no data), and frames whose star lies more than ``MAX_OFFSET_PX`` from the center are left out.
 
-Everything else is KLIP-TPE's own ``generic`` command, run with these loaders and with two ranges
-of its search space changed for GNOMIC:
+Everything else is KLIP-TPE's own ``generic`` command, run with these loaders and with its search
+space changed for GNOMIC:
 
 - ``filter``, the high-pass width, is searched to 25 NOMIC pixels (0.0179 arcsec) in GNOMIC's
   pixels, not to 25 px, and starts from the same angular width;
 - ``anglemax`` is held open when the field rotates less than ``MIN_SPAN_DEG``: its floor is
-  20 deg, so it could not act.
+  20 deg, so it could not act;
+- ``comb_type``, the combination of the derotated frames, is searched among ``COMB_TYPES`` for each
+  partition ("nwadi" is noise-weighted), and so is ``mean_sub``, the means subtracted before KLIP:
+  none, each frame's over the zone ("spatial"), the references' mean frame ("temporal") or both.
+  ``--comb-type`` and ``--mean-sub`` fix either one. KLIP-FM model images of a median combination are
+  approximate, since a median is not linear; the search scores injected companions instead.
 
 Usage
 -----
     klip-tpe-gnomic REDUCTION [--tag TAG] [--workers N] [--resume] [--smoke] [--no-show]
                     [--sides SX DX] [--ann-arcsec 0 0.7 1.5 ...] [--n-iter N ...] [--n-init N ...]
+                    [--comb-type search|nwadi|mean|median] [--mean-sub search|none|spatial|temporal|both]
                     [--use-contrast C ...] [--pxscale S] [--lam M] [--dry-run] [-- KLIP-TPE OPTIONS]
 
 ``REDUCTION`` is a finished ``reduce-gnomic`` output folder, such as ``Procyon_UT20261219``. The run
 goes to ``REDUCTION/klip_tpe/run_<REDUCTION's name>_<TAG>``, so that the live window, which KLIP-TPE
 titles with the run folder's name, names the target. ``--smoke`` makes a 6-evaluation test of the
-first annulus in ``smoke_...``, and ``--resume`` goes on with the run from its checkpoint (also one
+first annulus in ``smoke_...``, and ``--resume`` goes on with the run from its checkpoint, in the
+search space that it started with (also one
 named ``run_<TAG>``, as runs were before 2026-12-23). A list
 of ``--n-iter``, ``--n-init`` or ``--use-contrast`` shorter than the annuli repeats its last value.
 Options after
@@ -61,6 +68,8 @@ PSF_HALF_ARCSEC = 30 * NOMIC_PXSCALE       # reduce_nomic's 30 px box half size
 MAX_OFFSET_PX = 8.0              # reduce_nomic's 5 NOMIC px
 MIN_SPAN_DEG = 25.0
 FILTER_NOMIC = (25, 12)          # KLIP-TPE's top and starting high-pass width, NOMIC px
+COMB_TYPES = ("nwadi", "mean", "median")                     # KLIP-TPE's combinations; the first is its default
+MEAN_SUBS = ("none", "spatial", "temporal", "both")          # klip_tpe.klip.MEAN_SUBS
 #: reduce_nomic's name of a cube of every binned frame: prefix and cube number.
 CUBE_NAME = re.compile(r"(.*)_cube([12])_align_cen_bin\.fits$")
 ANN_ARCSEC = (0.0, 0.70, 1.50, 2.20, 2.90, 3.60, 4.30)      # as far as the cut allows (annuli)
@@ -183,13 +192,38 @@ def load_side(cube_path: str, angles_path: str, psf_path: str, name: str, pxscal
     return ds
 
 
-def install(pxscale: float) -> None:
+def add_comb_type(space) -> None:
+    """Add ``comb_type`` to a search space, after each partition's own parameters.
+
+    Parameters
+    ----------
+    space : klip_tpe.space.SearchSpace
+        The search space.
+
+    Returns
+    -------
+    None
+        Inserts one categorical of ``COMB_TYPES`` per partition into ``space.params``, or a single one
+        when the partitions share their parameters.
+    """
+    from klip_tpe.space import Param
+    for pid in dict.fromkeys(p.partition for p in space.params if p.role == "reduction"):
+        last = max(i for i, p in enumerate(space.params) if p.role == "reduction" and p.partition == pid)
+        name = "comb_type" if pid is None else f"comb_type_{pid}"
+        space.params.insert(last + 1, Param(name, 0, len(COMB_TYPES) - 1, "categorical", choices=list(COMB_TYPES), default=COMB_TYPES[0],
+                                            base="comb_type", partition=pid, doc="combination of the derotated frames"))
+
+
+def install(pxscale: float, comb_type: Optional[str] = None) -> None:
     """Make this process's ``klip-tpe generic`` read GNOMIC reductions.
 
     Parameters
     ----------
     pxscale : float
         Plate scale, arcsec per px.
+    comb_type : str or None, default None
+        "search" searches the combination of the derotated frames, a name of ``COMB_TYPES`` fixes it, and
+        None leaves KLIP-TPE's own, as for a resumed run, whose space comes from its checkpoint.
 
     Returns
     -------
@@ -210,16 +244,20 @@ def install(pxscale: float) -> None:
         return plain_load(cube, angles, psf=psf, name=name, **kw)
 
     def make_space(reducer, *args, **kw):
-        """``generic.make_space``, with the high-pass range in arcsec and an idle ``anglemax`` held open."""
+        """``generic.make_space``, with the high-pass range in arcsec an idle ``anglemax`` held open and ``comb_type``."""
         span = max(float(np.ptp(reducer.frame_angles(p))) for p in reducer.partitions())
         if span < MIN_SPAN_DEG:
             kw["pin"] = dict(kw.get("pin") or {}, anglemax=360.0)
+        if comb_type in COMB_TYPES:
+            kw["pin"] = dict(kw.get("pin") or {}, comb_type=comb_type)
         space = plain_space(reducer, *args, **kw)
         f = NOMIC_PXSCALE / pxscale
         for p in space.params:
             if p.name == "filter" or p.name.startswith("filter_"):
                 p.hi = type(p.hi)(round(FILTER_NOMIC[0] * f))
                 p.default = type(p.default)(round(FILTER_NOMIC[1] * f))
+        if comb_type == "search":
+            add_comb_type(space)
         return space
 
     generic.load_cube, generic.make_space, generic._gnomic = load_cube, make_space, True
@@ -348,6 +386,8 @@ def main(argv: Sequence[str]) -> int:
     ap.add_argument("--ann-arcsec", type=float, nargs="+")
     ap.add_argument("--n-iter", type=int, nargs="+", default=[500])
     ap.add_argument("--n-init", type=int, nargs="+", default=[100])
+    ap.add_argument("--comb-type", choices=("search",) + COMB_TYPES, default="search")
+    ap.add_argument("--mean-sub", choices=("search",) + MEAN_SUBS, default="search")
     ap.add_argument("--use-contrast", type=float, nargs="+")
     ap.add_argument("--pxscale", type=float, default=PXSCALE)
     ap.add_argument("--lam", type=float, default=LAM)
@@ -381,13 +421,16 @@ def main(argv: Sequence[str]) -> int:
         if a.smoke:
             edges, n_iter, n_init = edges[:2], ["6"], ["4"]
         cmd = (["generic"] + data + ["--ann-edges"] + [f"{e:.2f}" for e in edges] + ["--n-iter"] + n_iter
-               + ["--n-init"] + n_init + ["--n-remeasure", "3", "--min-coverage", "0.4", "--edge-padding", "all"])
+               + ["--n-init"] + n_init + ["--n-remeasure", "3", "--min-coverage", "0.4", "--edge-padding", "all",
+                  "--mean-sub", a.mean_sub])
         if a.use_contrast:
             cmd += ["--use-contrast"] + [f"{c:g}" for c in fill(a.use_contrast, len(edges) - 1)]
         cmd += (["--n-top", "1", "--n-valid", "2", "--contrast-grid", "off", "--final-grid", "off"] if a.smoke else ["--verify"])
         cmd += ["--workers", a.workers, "--run-dir", run_dir] + show
     cmd += extra
     print("klip-tpe " + " ".join(shlex.quote(c) for c in cmd), flush=True)
+    if not a.resume:
+        print(f"comb_type: {a.comb_type}", flush=True)
     if a.dry_run:
         return 0
     try:
@@ -395,7 +438,7 @@ def main(argv: Sequence[str]) -> int:
     except ImportError as exc:
         print(f"klip-tpe is not installed here ({exc}); see the README's KLIP-TPE section", file=sys.stderr)
         return 2
-    install(a.pxscale)
+    install(a.pxscale, None if a.resume else a.comb_type)
     sys.argv = ["klip-tpe"] + cmd
     out = cli.main(cmd)
     return int(out or 0)

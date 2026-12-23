@@ -138,6 +138,7 @@ klip-tpe-gnomic /Volumes/RAID64TB/GNOMIC/reduction/Procyon_UT20261219_wide --wor
   `split_nods` aligns, selects and bins each nod position by itself, as reduce_nomic does its two chop positions: cube 1 is nod A (the larger X), cube 2 nod B, and KLIP-TPE gets four partitions, `SX_A`, `SX_B`, `DX_A` and `DX_B`, each with its own parameters and references. A finished run can be split with `--resume --redo-from products --set split_nods=true`.
 
   Cuts keep only the lit field on the aperture's own side of the crossed field stops (`cut_field_margin`, `cut_other_star_r`), so coverage falls with radius; KLIP-TPE places injections and noise apertures only where at least 40% of the frames have data.
+- **Combination and mean subtraction:** each partition searches how its derotated frames are combined (`comb_type`: `nwadi`, noise-weighted; `mean`; `median`) and which means are subtracted before KLIP (`mean_sub`: `none`; `spatial`, each frame's; `temporal`, the references' mean frame; `both`). `--comb-type` and `--mean-sub` fix them, such as `--comb-type nwadi --mean-sub none`, the setting of runs before 2026-12-23. `--resume` keeps the space that a run started with.
 - **Plate scale:** `--pxscale`, default 0.01074 arcsec per px (NOMIC's, scaled by the pixel sizes), not measured on sky.
 - **Other KLIP-TPE options** go after `--`.
 
