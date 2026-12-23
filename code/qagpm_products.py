@@ -38,6 +38,7 @@ RELIABLE = 1.5                           # lambda/D: offsets beyond it come from
 MODEL_MAX = 0.4                          # largest fraction of a throughput that may come from the model
 SIGMA = 0.05                             # adopted fractional uncertainty of a throughput
 STAMP = 80                               # half size of a PSF stamp, px
+REFERENCE_XMAX = 985                      # detector X from which the reference image is not shown: quadrant edge, px
 EE_RADIUS = 40.0                         # radius of unit encircled energy, px
 
 
@@ -252,14 +253,13 @@ def clean(img: np.ndarray, bad: np.ndarray) -> np.ndarray:
     -------
     out : ndarray, shape (ny, nx)
         Bad pixels replaced by the Gaussian-weighted mean of good ones (sigma 1.5 px), then pixels over
-        500 ADU from their 5 x 5 median by that median. Bad pixels with under 5% of the weight good
-        keep their measured value.
+        500 ADU from their 5 x 5 median by that median; NaN where under 5% of the weight is good.
     """
     w = ndimage.gaussian_filter((~bad).astype(np.float32), 1.5)
     f = ndimage.gaussian_filter(np.where(bad, 0, img).astype(np.float32), 1.5) / np.maximum(w, 1e-6)
     out = np.where(bad, f, img)
     med = ndimage.median_filter(out, 5)
-    return np.where(bad & (w <= 0.05), img, np.where(np.abs(out - med) > 500, med, out))
+    return np.where(bad & (w <= 0.05), np.nan, np.where(np.abs(out - med) > 500, med, out))
 
 
 def outline(ax, s: qt.MaskSequence, x: np.ndarray, y: np.ndarray) -> None:
@@ -281,8 +281,9 @@ def outline(ax, s: qt.MaskSequence, x: np.ndarray, y: np.ndarray) -> None:
 def plot_field(path: str, badpix: str, close: np.ndarray, out: str, star: Sequence[float], s: qt.MaskSequence) -> None:
     """Draw the full mask with the star off center, and a close-up with the background subtracted.
 
-    The left quadrants are divided by ``LEFT_GAIN``. No pixel is blanked; a dotted line in the
-    close-up marks where the mask's glow saturates.
+    The left quadrants are divided by ``LEFT_GAIN``. In the full field, clusters of bad pixels and
+    everything outside the lit field are black. The close-up shows every pixel as measured, with a
+    dotted line where the mask's glow saturates.
 
     Parameters
     ----------
@@ -309,11 +310,12 @@ def plot_field(path: str, badpix: str, close: np.ndarray, out: str, star: Sequen
     from matplotlib.patches import Circle, Rectangle
     x0, x1, y0, y1 = 470, 1520, 470, 1450
     raw = clean(np.load(path)["star"][y0:y1, x0:x1], np.load(badpix).astype(bool)[y0:y1, x0:x1]) / 1e3
-    xx = np.arange(x0, x1)
+    yy, xx = np.mgrid[y0:y1, x0:x1]
     raw = np.where(xx < 1024, raw / LEFT_GAIN, raw)
+    raw[(np.hypot(xx - 995, yy - 990) > 508) | (yy > 1410)] = np.nan
     fig = plt.figure(figsize=(7.1, 3.95))
     ax = [fig.add_axes([0.07, 0.235, 0.485, 0.755]), fig.add_axes([0.645, 0.235, 0.345, 0.755])]
-    cmap = plt.get_cmap("inferno")
+    cmap = plt.get_cmap("inferno").with_extremes(bad="k")
     im = ax[0].imshow(raw, origin="lower", extent=(x0 - 0.5, x1 - 0.5, y0 - 0.5, y1 - 0.5), cmap=cmap, vmin=2, vmax=12, interpolation="antialiased")
     hx, hy = 88, 108
     box = (s.mask[0] + 26 - hx, s.mask[1] + 38 - hy)
@@ -361,7 +363,7 @@ def plot_montage(s: qt.MaskSequence, rows: Sequence[Dict], images: Dict[int, np.
         Per-file measurements.
     images : dict of int to ndarray
         ``shown`` from ``measure_files``, and the reference image (star centered on the mask's
-        position) under 0.
+        position; NaN, drawn black, beyond ``REFERENCE_XMAX``) under 0.
     out : str
         Output PNG.
 
@@ -381,6 +383,7 @@ def plot_montage(s: qt.MaskSequence, rows: Sequence[Dict], images: Dict[int, np.
     for a, n in zip(axes.flat, show):
         img = np.mean([images[k] for k in n], axis=0) if isinstance(n, tuple) else images[n]
         img = smooth(img, 1.5)
+        a.set_facecolor("k")
         im = a.imshow(np.clip(img / peak, 3e-3, None), origin="lower", extent=ext, cmap="inferno", norm=LogNorm(5e-3, 1), interpolation="nearest")
         a.set(xlim=(-1.15, 1.15), ylim=(-1.15, 1.15), xticks=(-1, 0, 1), yticks=(-1, 0, 1))
         if n == 0:
@@ -604,7 +607,7 @@ def products(field_npz: str, badpix: str, out: str, cuts: Sequence[str]) -> None
         d = s.subtract(int(s.files(num, num)[0]), p, 75)
         r = np.hypot(s.x - p[0], s.y - p[1])
         d = d - np.median(d[s.lit & (r > 75) & (r < 100)])
-        whole.append(_shift(d, p - s.mask))
+        whole.append(_shift(np.where(s.x < REFERENCE_XMAX, d, np.nan), p - s.mask))
         d[(s.y >= 1395) | (s.y <= 1015)] = np.nan
         psf.append((d, p))
     shown[0] = np.mean(whole, axis=0)

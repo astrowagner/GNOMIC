@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test the Q-AGPM figures on a simulated sequence: no blanked pixels, unchanged measurements.
+"""Test the Q-AGPM figures on a simulated sequence: which pixels are blanked, and which are not.
 
 The simulated sky, glow and star follow the layout of the UT 2026 Dec 19 sequence. The glow clips at
 11,750 ADU, as in the data.
@@ -63,12 +63,15 @@ def simulate(out: str) -> None:
     d2 = []
     for n in nums:
         a = sky[s] * (1 + 0.002 * rng.normal()) + rng.normal(0, 10, x.shape) + (star(*where[n]) if n in where else 0)
+        if n in (2118, 2119):
+            a[:, x[0] > 990] += 150 * np.sin(y[:, x[0] > 990] / 8)
         a = np.minimum(a, 11750)
         a[bad[s]] = rng.choice([0, 16000], bad[s].sum())
         d2.append(np.round(2 * a).astype(np.int16))
     np.savez(os.path.join(out, "cuts.npz"), num=nums, t=[""] * len(nums), d2=np.array(d2), bad=bad[s])
     full = np.where(xx < 1024, 0.815, 1) * np.minimum(sky, 11750) + rng.normal(0, 10, sky.shape)
     full[s] += star(*where[2130])
+    full[~lit] = rng.uniform(0, 16000, (~lit).sum())
     np.savez(os.path.join(out, "field.npz"), star=full.astype(np.float32))
     np.save(os.path.join(out, "bad.npy"), bad)
 
@@ -106,6 +109,11 @@ def main(out: str) -> int:
     s = seen["s"]
     view = (np.abs(s.x - s.mask[0]) < 107) & (np.abs(s.y - s.mask[1]) < 107)
     assert np.isfinite(seen["close"]).all(), "close-up has NaN"
+    ref = seen["images"].pop(0)
+    x0 = qt.REFERENCE[2][1][0]
+    edge = s.x - s.mask[0] + x0
+    assert np.isfinite(ref[view & (edge < qp.REFERENCE_XMAX - 4)]).all(), "reference has NaN left of the quadrant edge"
+    assert np.isnan(ref[view & (edge > qp.REFERENCE_XMAX + 4)]).all(), "reference shows pixels beyond the quadrant edge"
     for n, im in seen["images"].items():
         assert np.isfinite(im[view]).all(), f"montage image {n} has NaN in view"
     print(f"no NaN in the close-up or in {len(seen['images'])} montage images; {s.saturated.sum()} saturated px shown as measured")
