@@ -40,10 +40,13 @@ SIGMA = 0.05                             # adopted fractional uncertainty of a t
 STAMP = 80                               # half size of a PSF stamp, px
 VORTICES = ((792, 1182, "DX Left"), (1215, 1175, "DX Right"), (780, 757, "SX Left"), (1205, 755, "SX Right"))
 REFERENCE_RADIUS = 2.25 * LOD             # the reference image is shown to here, its second dark ring, px
-# Triangle behind both field stops, blacked in the full field: X of its tip and of its open end, then the lower and the
+# Triangle behind both field stops, filled with the background level in the full field: X of its tip and of its open end, then the lower and the
 # upper Y at each, px. Read off the picture: the upper edge at half signal is Y = 0.1523 X + 784.8 (1.6 px rms), and
 # 8 to 18 px are added for the soft edge. The lower side also covers corrupted rows (Y above 832 at X above 1220).
 STOP_WEDGE = ((505, 1505), (868, 812), (868, 1030))
+INTERFACE = 35                            # half width of the glowing strips between the four gratings, px
+TOP = 1407                                # last detector row shown of the lit field
+EDGE = 495                                # radius at which the triangle and the dashed lines end, px
 LIT = (995, 990, 508)                     # center X, Y and radius of the lit field, px
 EE_RADIUS = 40.0                         # radius of unit encircled energy, px
 
@@ -330,12 +333,42 @@ def fill_patches(img: np.ndarray, good: np.ndarray, r: np.ndarray, theta: np.nda
     return out
 
 
+def dashed_lines() -> List[Tuple[np.ndarray, np.ndarray]]:
+    """Outline the triangle behind the field stops and the strips between the gratings.
+
+    The strips run along the two axes of the vortex grid (``VORTICES``), ``INTERFACE`` px to each side.
+
+    Returns
+    -------
+    lines : list of (ndarray, ndarray)
+        Detector X and Y of each line, px. The strips' edges are NaN beyond ``EDGE``, above ``TOP`` and in the triangle.
+    """
+    (tip, end), lower, upper = STOP_WEDGE
+    x = np.arange(tip, end + 1.0)
+    low, up = np.interp(x, (tip, end), lower), np.interp(x, (tip, end), upper)
+    a, b = np.hypot(x - LIT[0], low - LIT[1]) < EDGE, np.hypot(x - LIT[0], up - LIT[1]) < EDGE
+    ends = [np.arctan2(q[k][-1] - LIT[1], x[k][-1] - LIT[0]) for q, k in ((low, a), (up, b))]
+    arc = np.linspace(*ends, 200)
+    lines = [(np.r_[x[a][::-1], x[b], (LIT[0] + EDGE * np.cos(arc))[::-1]], np.r_[low[a][::-1], up[b], (LIT[1] + EDGE * np.sin(arc))[::-1]])]
+    v = np.array([q[:2] for q in VORTICES], float)
+    s = np.arange(-EDGE - 20.0, EDGE + 20)
+    for along in (v[1] - v[0] + v[3] - v[2], v[0] - v[2] + v[1] - v[3]):
+        along = along / np.hypot(*along)
+        for side in (-INTERFACE, INTERFACE):
+            px, py = (v.mean(0)[:, None] + along[:, None] * s + side * np.array([[-along[1]], [along[0]]]))
+            hide = (np.hypot(px - LIT[0], py - LIT[1]) > EDGE) | (py > TOP)
+            hide |= (px > tip) & (py > np.interp(px, (tip, end), lower)) & (py < np.interp(px, (tip, end), upper))
+            lines.append((np.where(hide, np.nan, px), py))
+    return lines
+
+
 def plot_field(path: str, badpix: str, close: np.ndarray, out: str, star: Sequence[float], s: qt.MaskSequence) -> None:
     """Draw the full mask with the star off center, and a close-up with the background subtracted.
 
     The left quadrants are divided by ``LEFT_GAIN``. In the full field, patches of bad pixels are
-    interpolated (``fill_patches``), and everything outside the lit field, the wedge behind both field
-    stops (``STOP_WEDGE``) included, is black. The close-up shows every pixel as measured, with a dotted
+    interpolated (``fill_patches``), and everything outside the lit field is black. The triangle behind
+    both field stops (``STOP_WEDGE``) holds no data: it is filled with the median level of the field.
+    Dashed lines mark it and the strips where the four gratings meet (``INTERFACE``). The close-up shows every pixel as measured, with a dotted
     line where the mask's glow saturates.
 
     Parameters
@@ -368,21 +401,27 @@ def plot_field(path: str, badpix: str, close: np.ndarray, out: str, star: Sequen
     x, lower, upper = STOP_WEDGE
     stops = (xx >= x[0]) & (yy > np.interp(xx, x, lower)) & (yy < np.interp(xx, x, upper))
     r, theta = np.hypot(xx - LIT[0], yy - LIT[1]), np.arctan2(yy - LIT[1], xx - LIT[0])
-    field = (r <= LIT[2]) & (yy <= 1407) & ~stops
+    field = (r <= LIT[2]) & (yy <= TOP) & ~stops
     raw[field & (r < 500) & (raw < 0.2)] = np.nan                    # dead: far below the dark level
     patch = field & np.isnan(raw)
     raw = np.where(field, fill_patches(np.where(field, raw, 0), field & ~ndimage.binary_dilation(patch, iterations=2), r, theta), np.nan)
     print(f"full field: {patch.sum()} px interpolated ({100 * patch.sum() / field.sum():.1f}% of the field shown), {np.isnan(raw[field]).sum()} px left black")
+    fill = np.nanmedian(raw[r < 450])
+    raw[stops & (r < EDGE)] = fill
+    print(f"full field: triangle filled with {fill:.2f} (10^3 ADU), the median inside 450 px")
     fig = plt.figure(figsize=(7.1, 3.95))
     ax = [fig.add_axes([0.07, 0.235, 0.485, 0.755]), fig.add_axes([0.645, 0.235, 0.345, 0.755])]
     cmap = plt.get_cmap("inferno").with_extremes(bad="k")
     im = ax[0].imshow(raw, origin="lower", extent=(x0 - 0.5, x1 - 0.5, y0 - 0.5, y1 - 0.5), cmap=cmap, vmin=2, vmax=12, interpolation="antialiased")
+    for px, py in dashed_lines():
+        ax[0].plot(px, py, color="w", lw=0.8, ls=(0, (4, 3)))
+    ax[0].set(xlim=(x0 - 0.5, x1 - 0.5), ylim=(y0 - 0.5, y1 - 0.5))
     hx, hy = 88, 108
     box = (s.mask[0] + 26 - hx, s.mask[1] + 38 - hy)
     ax[0].add_patch(Rectangle(box, 2 * hx, 2 * hy, fill=False, ec="cyan", lw=1))
     for x, y, name in VORTICES:
         ax[0].text(x, y - 76, name, color="w", fontsize=8, ha="center", va="top")
-    ax[0].annotate("Procyon", star, (915, 1362), color="w", fontsize=8, ha="center", arrowprops=dict(arrowstyle="-", color="w", lw=0.8, shrinkB=7))
+    ax[0].annotate("Procyon", star, (890, 1362), color="w", fontsize=8, ha="center", arrowprops=dict(arrowstyle="-", color="w", lw=0.8, shrinkB=7))
     ax[0].plot([1310, 1310 + 2 / SCALE], [500, 500], color="w", lw=1.5)
     ax[0].text(1310 + 1 / SCALE, 510, "2″", color="w", ha="center", va="bottom")
     close = smooth(close, 1)
