@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare the signal behind the crossed field stops with the lit fields, file by file.
 
-No light should reach the rows where the field stops of the two apertures overlap. If their signal is
+No light should reach the wedge where the field stops of the two apertures overlap. If their signal is
 the same in a dark, it is detector offset; if it appears only on sky and grows with the exposure or
 the sky level, it is light.
 
@@ -16,9 +16,10 @@ from typing import Sequence
 
 import numpy as np
 
-from qagpm_products import STOP_ROWS, VORTICES, _picture
+from qagpm_products import VORTICES, _picture
 
-REGIONS = (("DX field", 940, 1380), ("Stop overlap", *STOP_ROWS), ("SX field", 560, 720))
+REGIONS = (("DX field", 560, 680, 1060, 1280), ("Stop overlap", 1150, 1400, 860, 935), ("Seam in overlap", 1330, 1470, 957, 967),
+           ("SX field", 850, 950, 620, 720))        # X and Y ranges, px
 
 
 def summarize(picture: np.ndarray, bad: np.ndarray) -> None:
@@ -32,13 +33,13 @@ def summarize(picture: np.ndarray, bad: np.ndarray) -> None:
         Bad pixels.
     """
     yy, xx = np.mgrid[0:2048, 0:2048]
-    use = ~bad & (np.abs(xx - 995) < 350)
+    use = ~bad
     for x, y, _ in VORTICES:
         use &= np.hypot(xx - x, yy - y) > 80
-    for name, lo, hi in REGIONS:
-        v = picture[use & (yy >= lo) & (yy <= hi)]
+    for name, x0, x1, lo, hi in REGIONS:
+        v = picture[use & (xx >= x0) & (xx <= x1) & (yy >= lo) & (yy <= hi)]
         p = np.percentile(v, (5, 50, 95))
-        print(f"  {name:13s} 5/50/95%: {p[0]:7.0f} {p[1]:7.0f} {p[2]:7.0f} ADU; above 11000 ADU: {100 * np.mean(v > 11000):.2f}%")
+        print(f"  {name:15s} 5/50/95%: {p[0]:7.0f} {p[1]:7.0f} {p[2]:7.0f} ADU; above 11000 ADU: {100 * np.mean(v > 11000):.2f}%")
 
 
 def main(argv: Sequence[str]) -> int:

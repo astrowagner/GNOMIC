@@ -18,6 +18,8 @@ import numpy as np
 import qagpm_products as qp
 import qagpm_throughput as qt
 
+WEDGE_LOW = (-0.12, 985.0)               # simulated lower edge of the stop wedge: slope, intercept (px)
+
 
 def simulate(out: str) -> None:
     """Write simulated cuts, a full-field picture and a bad-pixel map.
@@ -71,7 +73,14 @@ def simulate(out: str) -> None:
     np.savez(os.path.join(out, "cuts.npz"), num=nums, t=[""] * len(nums), d2=np.array(d2), bad=bad[s])
     full = np.where(xx < 1024, 0.815, 1) * np.minimum(sky, 11750) + rng.normal(0, 10, sky.shape)
     full[s] += star(*where[2130])
-    full[780:900] = rng.uniform(0, 16000, full[780:900].shape)
+    wedge = (yy < qp.STOP_UPPER[0] * xx + qp.STOP_UPPER[1]) & (yy > WEDGE_LOW[0] * xx + WEDGE_LOW[1])
+    full[wedge] = 2400 + rng.normal(0, 10, wedge.sum())
+    spots = wedge & (qt.ndimage.gaussian_filter(rng.normal(size=wedge.shape), 6) > 0.06)       # a fifth of the wedge corrupted
+    full[spots] = rng.uniform(0, 16000, spots.sum())
+    for a, b in ((620, 100), (1010, 130), (1400, 80)):                    # the mask's horizontal seam
+        full += 9000 * np.exp(-0.5 * ((yy - 965) / 9) ** 2 - ((xx - a) / b) ** 4)
+    full += 9000 * np.exp(-0.5 * ((xx - 1003) / 12) ** 2) * lit
+    full = np.minimum(full, 14000)
     full[~lit] = rng.uniform(0, 16000, (~lit).sum())
     np.savez(os.path.join(out, "field.npz"), star=full.astype(np.float32))
     np.save(os.path.join(out, "bad.npy"), bad)
@@ -105,9 +114,21 @@ def main(out: str) -> int:
         seen.update(s=s, images=images)
         montage(s, rows, images, path)
 
+    wedge = qp.stop_wedge
+
+    def keep_wedge(*args):
+        """Record the wedge's lower edge."""
+        seen["low"] = wedge(*args)
+        return seen["low"]
+
+    qp.stop_wedge = keep_wedge
     qp.plot_field, qp.plot_montage = keep_field, keep_montage
     qp.products(*(os.path.join(out, f) for f in ("field.npz", "bad.npy", "products", )), [os.path.join(out, "cuts.npz")])
     s = seen["s"]
+    low = seen["low"]
+    at = [abs(low[0] * x + low[1] - WEDGE_LOW[0] * x - WEDGE_LOW[1]) for x in (900, 1200, 1450)]
+    print("wedge's lower edge off by", np.round(at, 1), "px at X 900, 1200, 1450")
+    assert max(at) < 8, "wedge edge wrong"
     view = (np.abs(s.x - s.mask[0]) < 107) & (np.abs(s.y - s.mask[1]) < 107)
     assert np.isfinite(seen["close"]).all(), "close-up has NaN"
     ref = seen["images"].pop(0)

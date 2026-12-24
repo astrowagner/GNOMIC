@@ -24,7 +24,7 @@ from concurrent.futures import ProcessPoolExecutor
 from typing import Dict, List, Sequence, Tuple
 
 import numpy as np
-from scipy import ndimage
+from scipy import ndimage, stats
 
 import qagpm_throughput as qt
 
@@ -40,7 +40,8 @@ SIGMA = 0.05                             # adopted fractional uncertainty of a t
 STAMP = 80                               # half size of a PSF stamp, px
 VORTICES = ((792, 1182, "DX Left"), (1215, 1175, "DX Right"), (780, 757, "SX Left"), (1205, 755, "SX Right"))
 REFERENCE_RADIUS = 2.25 * LOD             # the reference image is shown to here, its second dark ring, px
-STOP_ROWS = (740, 920)                    # detector Y of the crossed field stops between the apertures
+STOP_UPPER = (0.2024, 715.5)              # upper edge of the wedge behind both field stops: Y = slope X + intercept, px
+STOP_MARGIN = 14                          # the wedge is blacked this far past its edges, px
 EE_RADIUS = 40.0                         # radius of unit encircled energy, px
 
 
@@ -280,12 +281,59 @@ def outline(ax, s: qt.MaskSequence, x: np.ndarray, y: np.ndarray) -> None:
     ax.contour(x, y, level, levels=[0.5], colors="cyan", linewidths=0.7, linestyles=":")
 
 
+def stop_wedge(img: np.ndarray, x0: int, y0: int) -> Tuple[float, float]:
+    """Find the lower edge of the wedge that both field stops block.
+
+    The stops of the two apertures overlap in a wedge that opens toward larger X. Its upper edge is
+    ``STOP_UPPER``. In 20 px wide column blocks, away from the mask's seam and the vortices, the lower
+    edge is where the signal, followed downward from the wedge, rises above the middle of the dark
+    and lit levels for 20 px. A robust line (Theil-Sen) goes through these points.
+
+    Parameters
+    ----------
+    img : ndarray, shape (ny, nx)
+        Picture, NaN where bad.
+    x0, y0 : int
+        Detector X and Y of its first pixel.
+
+    Returns
+    -------
+    slope, intercept : float
+        The edge, Y = slope X + intercept, px. Raises ``ValueError`` when fewer than 6 blocks show it.
+    """
+    step, xs, prof = 5, np.arange(700, 1461, 20), {}
+    for x in xs:
+        if abs(x - 1003) < 60 or min(abs(x - v[0]) for v in VORTICES[2:]) < 50:
+            continue
+        top = min(STOP_UPPER[0] * x + STOP_UPPER[1] - 15, 935)
+        y = np.arange(int(top), 690, -step)
+        prof[int(x)] = y, np.array([np.nanmedian(img[k - step - y0:k - y0, x - 10 - x0:x + 10 - x0]) for k in y])
+    lit = np.nanmedian([p[y < 720].mean() for y, p in prof.values()])
+    dark = np.nanpercentile(np.concatenate([p for _, p in prof.values()]), 3)
+    level, points = 0.5 * (lit + dark), []
+    for x, (y, p) in prof.items():
+        up = p > level
+        if up[:3].all():
+            continue                         # lit from the start: left of the wedge
+        for j in range(3, len(p) - 4):
+            if up[j:j + 4].all():
+                points.append((x, y[j]))
+                break
+    if len(points) < 6:
+        raise ValueError(f"lower edge of the stop wedge seen in {len(points)} column blocks only; levels {lit:.1f}, {dark:.1f}")
+    slope, intercept = stats.theilslopes(*np.array(points, float).T[::-1])[:2]
+    miss = np.array([q[1] - slope * q[0] - intercept for q in points])
+    print(f"stop wedge: lit {lit:.1f}, dark {dark:.1f} (10^3 ADU); lower edge Y = {slope:.4f} X + {intercept:.1f} from {len(points)} blocks, median miss {np.median(np.abs(miss)):.1f} px")
+    print("stop wedge points (X, Y):", " ".join(f"({a},{b})" for a, b in points))
+    return float(slope), float(intercept)
+
+
 def plot_field(path: str, badpix: str, close: np.ndarray, out: str, star: Sequence[float], s: qt.MaskSequence) -> None:
     """Draw the full mask with the star off center, and a close-up with the background subtracted.
 
     The left quadrants are divided by ``LEFT_GAIN``. In the full field, clusters of bad pixels and
-    everything outside the lit field, the crossed field stops (``STOP_ROWS``) included, are black. The
-    glow of the SX vortices, which reaches into those rows, is kept to 35 px from each vortex. The close-up shows every pixel as measured, with a
+    everything outside the lit field, the wedge behind both field stops (``stop_wedge``) included, are
+    black. The close-up shows every pixel as measured, with a
     dotted line where the mask's glow saturates.
 
     Parameters
@@ -314,10 +362,13 @@ def plot_field(path: str, badpix: str, close: np.ndarray, out: str, star: Sequen
     x0, x1, y0, y1 = 470, 1520, 470, 1450
     raw = clean(np.load(path)["star"][y0:y1, x0:x1], np.load(badpix).astype(bool)[y0:y1, x0:x1]) / 1e3
     yy, xx = np.mgrid[y0:y1, x0:x1]
-    stops = (yy >= STOP_ROWS[0]) & (yy <= STOP_ROWS[1])
-    for x, y, _ in VORTICES:
-        stops &= np.hypot(xx - x, yy - y) > 35
     raw = np.where(xx < 1024, raw / LEFT_GAIN, raw)
+    try:
+        low = stop_wedge(raw, x0, y0)
+        stops = (yy < STOP_UPPER[0] * xx + STOP_UPPER[1] + STOP_MARGIN) & (yy > low[0] * xx + low[1] - STOP_MARGIN)
+    except ValueError as err:
+        print(f"WARNING: the stop wedge is not blacked: {err}")
+        stops = np.zeros(raw.shape, bool)
     raw[(np.hypot(xx - 995, yy - 990) > 508) | (yy > 1410) | stops] = np.nan
     fig = plt.figure(figsize=(7.1, 3.95))
     ax = [fig.add_axes([0.07, 0.235, 0.485, 0.755]), fig.add_axes([0.645, 0.235, 0.345, 0.755])]
