@@ -41,7 +41,8 @@ STAMP = 80                               # half size of a PSF stamp, px
 VORTICES = ((792, 1182, "DX Left"), (1215, 1175, "DX Right"), (780, 757, "SX Left"), (1205, 755, "SX Right"))
 REFERENCE_RADIUS = 2.25 * LOD             # the reference image is shown to here, its second dark ring, px
 STOP_UPPER = (0.2024, 715.5)              # upper edge of the wedge behind both field stops: Y = slope X + intercept, px
-STOP_MARGIN = 14                          # the wedge is blacked this far past its edges, px
+STOP_MARGIN = (34, 14)                    # the wedge is blacked this far past its lower and upper edges, px
+LIT = (995, 990, 508)                     # center X, Y and radius of the lit field, px
 EE_RADIUS = 40.0                         # radius of unit encircled energy, px
 
 
@@ -328,13 +329,59 @@ def stop_wedge(img: np.ndarray, x0: int, y0: int) -> Tuple[float, float]:
     return float(slope), float(intercept)
 
 
+def fill_patches(img: np.ndarray, good: np.ndarray, r: np.ndarray, theta: np.ndarray, large: int = 400, rim: float = 450) -> np.ndarray:
+    """Interpolate over patches of bad pixels in the lit field, for display.
+
+    A small patch takes the Gaussian-weighted mean of the good pixels around it. A large one, or
+    one that touches the field's rim, is interpolated linearly in angle at constant radius, so that the
+    rim keeps its shape.
+
+    Parameters
+    ----------
+    img : ndarray, shape (ny, nx)
+        Picture, NaN in the patches.
+    good : ndarray of bool, shape (ny, nx)
+        Pixels to interpolate from.
+    r, theta : ndarray, shape (ny, nx)
+        Polar coordinates about the field's center: px, rad.
+    large : int, default 400
+        Size from which a patch counts as large, px.
+    rim : float, default 450
+        Radius from which a patch counts as on the rim, px.
+
+    Returns
+    -------
+    out : ndarray, shape (ny, nx)
+        The picture with its NaN filled wherever good pixels allow.
+    """
+    out, hole = img.copy(), np.isnan(img)
+    label, n = ndimage.label(hole)
+    index = np.arange(1, n + 1)
+    big = np.isin(label, index[(ndimage.sum_labels(hole, label, index) >= large) | (ndimage.maximum(r, label, index) > rim)])
+    for i in np.unique(np.round(r[big]).astype(int)):
+        ring, todo = good & (np.abs(r - i) < 1.5), big & (np.round(r) == i)
+        if ring.sum() < 50:
+            continue
+        o = np.argsort(theta[ring])
+        t, v = theta[ring][o], ndimage.uniform_filter1d(img[ring][o], 25, mode="nearest")
+        out[todo] = np.interp(theta[todo], t, v, period=2 * np.pi)
+    good = good | (big & np.isfinite(out))
+    for sigma in (2, 4, 8, 16):
+        todo = np.isnan(out)
+        w = ndimage.gaussian_filter(good.astype(np.float32), sigma)
+        f = ndimage.gaussian_filter(np.where(good, out, 0).astype(np.float32), sigma)
+        todo &= w > 0.15
+        out[todo] = f[todo] / w[todo]
+    return out
+
+
 def plot_field(path: str, badpix: str, close: np.ndarray, out: str, star: Sequence[float], s: qt.MaskSequence) -> None:
     """Draw the full mask with the star off center, and a close-up with the background subtracted.
 
-    The left quadrants are divided by ``LEFT_GAIN``. In the full field, clusters of bad pixels and
-    everything outside the lit field, the wedge behind both field stops (``stop_wedge``) included, are
-    black. The close-up shows every pixel as measured, with a
-    dotted line where the mask's glow saturates.
+    The left quadrants are divided by ``LEFT_GAIN``. In the full field, patches of bad pixels are
+    interpolated (``fill_patches``), and everything outside the lit field, the wedge behind both field
+    stops (``stop_wedge``) included, is black. The close-up shows every pixel as measured, with a dotted
+    line where the mask's glow saturates.
 
     Parameters
     ----------
@@ -365,11 +412,16 @@ def plot_field(path: str, badpix: str, close: np.ndarray, out: str, star: Sequen
     raw = np.where(xx < 1024, raw / LEFT_GAIN, raw)
     try:
         low = stop_wedge(raw, x0, y0)
-        stops = (yy < STOP_UPPER[0] * xx + STOP_UPPER[1] + STOP_MARGIN) & (yy > low[0] * xx + low[1] - STOP_MARGIN)
+        stops = (yy < STOP_UPPER[0] * xx + STOP_UPPER[1] + STOP_MARGIN[1]) & (yy > low[0] * xx + low[1] - STOP_MARGIN[0])
     except ValueError as err:
         print(f"WARNING: the stop wedge is not blacked: {err}")
         stops = np.zeros(raw.shape, bool)
-    raw[(np.hypot(xx - 995, yy - 990) > 508) | (yy > 1410) | stops] = np.nan
+    r, theta = np.hypot(xx - LIT[0], yy - LIT[1]), np.arctan2(yy - LIT[1], xx - LIT[0])
+    field = (r <= LIT[2]) & (yy <= 1407) & ~stops
+    raw[field & (r < 500) & (raw < 0.2)] = np.nan                    # dead: far below the dark level
+    patch = field & np.isnan(raw)
+    raw = np.where(field, fill_patches(np.where(field, raw, 0), field & ~ndimage.binary_dilation(patch, iterations=2), r, theta), np.nan)
+    print(f"full field: {patch.sum()} px interpolated ({100 * patch.sum() / field.sum():.1f}% of the field shown), {np.isnan(raw[field]).sum()} px left black")
     fig = plt.figure(figsize=(7.1, 3.95))
     ax = [fig.add_axes([0.07, 0.235, 0.485, 0.755]), fig.add_axes([0.645, 0.235, 0.345, 0.755])]
     cmap = plt.get_cmap("inferno").with_extremes(bad="k")

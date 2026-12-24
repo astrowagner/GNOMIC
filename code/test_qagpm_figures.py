@@ -42,6 +42,7 @@ def simulate(out: str) -> None:
         sky += 9000 * np.exp(-0.5 * (np.hypot(xx - x, yy - y) / 16) ** 2)
     bad = rng.random((2048, 2048)) < 0.1
     bad[1100:1112, 1300:1312] = True
+    bad[1346:1411, 500:701] = True                    # a dead block across the rim
     s = slice(qt.Y0, qt.Y0 + qt.NY), slice(qt.X0, qt.X0 + qt.NX)
     x, y = xx[s], yy[s]
     offs = np.arange(0, 5.01, 0.1)
