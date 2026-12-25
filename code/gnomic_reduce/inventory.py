@@ -80,7 +80,13 @@ class FileInfo:
     num : int
         File number from the name.
     nframes, ny, nx : int
-        Frames and stored frame size.
+        Images in the file (single frames, or coadds made by gamma) and their stored size.
+    gcoadd : int
+        Raw frames averaged in each image (GCOADD; 1 for single frames).
+    nods : list of str or None
+        NOD_SX and NOD_DX, each side's nod position when the file began, "" where missing.
+    ao : list of str or None
+        LSTATUS and RSTATUS, each side's AO state when the file began.
     full : bool
         Full frames (True) or a subframe (False).
     x0, y0 : int
@@ -118,6 +124,9 @@ class FileInfo:
     ra_hdr: Optional[str] = None
     dec_hdr: Optional[str] = None
     status: str = "ok"
+    gcoadd: int = 1
+    nods: Optional[List[str]] = None
+    ao: Optional[List[str]] = None
 
     @property
     def t_obs(self) -> Optional[dt.datetime]:
@@ -154,6 +163,9 @@ def _info(path: str) -> FileInfo:
         return info
     info.nframes, info.ny, info.nx, info.full = lay.nframes, lay.ny, lay.nx, lay.full
     info.x0, info.y0 = lay.x0, lay.y0
+    info.gcoadd = max(1, int(lay.card("GCOADD", 1) or 1))
+    info.nods = [str(lay.card(k, "") or "").strip() for k in ("NOD_SX", "NOD_DX")]
+    info.ao = [str(lay.card(k, "") or "").strip() for k in ("LSTATUS", "RSTATUS")]
     info.date_obs = str(lay.card("DATE-OBS", "") or "")
     info.date_end = str(lay.card("DATE-END", "") or "")
     for k, attr in (("EXPTIME", "exptime_s"), ("FRAMETIM", "frametime_s")):
@@ -275,6 +287,7 @@ def write_table(path: str, files: List[FileInfo]) -> None:
     for f in files:
         d = asdict(f)
         d["offsets"] = json.dumps(d["offsets"], sort_keys=True)
+        d["nods"], d["ao"] = "/".join(d["nods"] or []), "/".join(d["ao"] or [])
         rows.append(d)
     with open(path, "x", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=list(rows[0]))

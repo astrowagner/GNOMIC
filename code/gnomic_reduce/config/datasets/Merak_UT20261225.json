@@ -1,0 +1,20 @@
+{
+ "settings": {
+  "folder": "Merak_UT20261225/raw",
+  "kind": "",
+  "target": "",
+  "ut": "20261225",
+  "files": [562, 1928],
+  "dark": "/Volumes/RAID64TB/GNOMIC/reduction/calib_UT20261225/gnomic_master_dark_UT20261225.fits",
+  "badpix": "/Volumes/RAID64TB/GNOMIC/reduction/calib_UT20261225/gnomic_badpix_UT20261225.fits",
+  "badpix_bits": 65534,
+  "star_guess": [[430, 422], [972, 452], [440, 986], [980, 1014]],
+  "aperture_split_y": 720,
+  "bg_exclude_y": [640, 790],
+  "ra_hours": 11.030687978,
+  "dec_deg": 56.382426083,
+  "split_nods": true,
+  "pa_source": "auto"
+ },
+ "notes": "Merak, night of UT 2026-12-25: nodding files 562-1928, each 10 images of 50 frames (gamma co-adds) at 11.86 ms exposure, 12 ms period, subframe 1500 x 1500 at (300, 165); SX and DX nod at different times. Positions and rows are in the subframe. LOW_CLIP (bit 1) alone counts as good: those pixels work on sky. Coordinates: ICRS J2000 11 01 50.47672 +56 22 56.7339 (SIMBAD, from memory; used only where the headers carry no LBT_PARA)."
+}

@@ -1,7 +1,9 @@
 """Dark-subtracted coadds of consecutive frames.
 
 Each file's frames are streamed and summed in blocks of ``coadd`` frames (a file's last block
-is kept when it holds at least ``coadd_min_frac`` of them). A coadd is the mean of its frames
+is kept when it holds at least ``coadd_min_frac`` of them). In files whose images are already
+coadds made by gamma (GCOADD raw frames each), whole images are averaged, as many as make up
+``coadd`` raw frames, and at least one. A coadd is the mean of its frames
 minus the master dark, in ADU per frame, in the detector picture D; it is written into a
 memory-mapped stack of shape (n_coadds, ny, nx), where (ny, nx) is the dataset's frame shape in D
 (2048 x 2048 for full frames, the subframe's size otherwise). Files run in parallel worker
@@ -36,15 +38,17 @@ def plan(files: Sequence[FileInfo], st: Dict) -> List[Dict]:
     -------
     rows : list of dict
         One per coadd, in order: ``idx`` (row in the stack), ``file`` (index in ``files``),
-        ``num``, ``name``, ``i0`` and ``n`` (first frame and frame count), ``t_mid`` (ISO UTC)
+        ``num``, ``name``, ``i0`` and ``planes`` (first image in the file and their number), ``n``
+        (raw frames, planes x GCOADD), ``t_mid`` (ISO UTC)
         and ``t_mid_s`` (seconds after the first file's DATE-OBS) at the middle of its frames,
-        taken as DATE-OBS + (i0 + n / 2) x FRAMETIM, ``exptime_s`` (n x EXPTIME) and the file's
-        ``pa``, ``pae``, ``date_obs``, ``date_end`` and ``offsets``.
+        taken as DATE-OBS + (i0 + planes / 2) x GCOADD x FRAMETIM, ``exptime_s`` (n x EXPTIME) and the file's
+        ``pa``, ``pae``, ``date_obs``, ``date_end``, ``offsets``, ``nods`` and ``ao``.
     """
-    c = int(st["coadd"])
     rows: List[Dict] = []
     t0 = files[0].t_obs
     for k, f in enumerate(files):
+        g = max(1, int(f.gcoadd))
+        c = max(1, int(round(int(st["coadd"]) / g)))
         starts = list(range(0, f.nframes, c))
         if st.get("coadds_per_file"):
             starts = starts[:int(st["coadds_per_file"])]
@@ -52,11 +56,12 @@ def plan(files: Sequence[FileInfo], st: Dict) -> List[Dict]:
             n = min(c, f.nframes - i0)
             if n < c and n < st["coadd_min_frac"] * c and len(starts) > 1:
                 continue
-            tm = f.t_obs + dt.timedelta(seconds=(i0 + n / 2.0) * f.frametime_s)
-            rows.append({"idx": len(rows), "file": k, "num": f.num, "name": f.name, "i0": i0, "n": n,
+            tm = f.t_obs + dt.timedelta(seconds=(i0 + n / 2.0) * g * f.frametime_s)
+            rows.append({"idx": len(rows), "file": k, "num": f.num, "name": f.name, "i0": i0, "planes": n, "n": n * g,
                          "t_mid": tm.isoformat(), "t_mid_s": (tm - t0).total_seconds(),
-                         "exptime_s": n * f.exptime_s, "pa": f.pa, "pae": f.pae,
-                         "date_obs": f.date_obs, "date_end": f.date_end, "offsets": dict(f.offsets)})
+                         "exptime_s": n * g * f.exptime_s, "pa": f.pa, "pae": f.pae,
+                         "date_obs": f.date_obs, "date_end": f.date_end, "offsets": dict(f.offsets),
+                         "nods": f.nods, "ao": f.ao})
     return rows
 
 
@@ -73,7 +78,7 @@ def _file_task(args) -> List[Dict]:
     Returns
     -------
     diag : list of dict
-        Per coadd: ``idx``, ``n_read``, ``sat_px`` (good pixels at or above ``sat_adu`` in any
+        Per coadd: ``idx``, ``n_read`` (raw frames), ``sat_px`` (good pixels at or above ``sat_adu`` in any
         frame of the coadd, raw), ``max_raw`` (largest good raw value), ``status``.
     """
     path, rows, stack_path, shape, dark_path, bad_path, sat_adu = args
@@ -88,7 +93,7 @@ def _file_task(args) -> List[Dict]:
         n, mx = 0, -np.inf
         status = "ok"
         try:
-            for _, fr in iter_frames(lay, r["i0"], r["i0"] + r["n"]):
+            for _, fr in iter_frames(lay, r["i0"], r["i0"] + r["planes"]):
                 acc += fr
                 hi = fr >= sat_adu
                 sat |= hi if good is None else (hi & good)
@@ -101,7 +106,7 @@ def _file_task(args) -> List[Dict]:
         if dark is not None and n:
             img -= dark
         mm[r["idx"]] = img
-        out.append({"idx": r["idx"], "n_read": n, "sat_px": int(sat.sum()), "max_raw": mx, "status": status})
+        out.append({"idx": r["idx"], "n_read": n * r["frames_per_image"], "sat_px": int(sat.sum()), "max_raw": mx, "status": status})
     mm.flush()
     return out
 
@@ -147,7 +152,8 @@ def run(files: Sequence[FileInfo], rows: List[Dict], st: Dict, work: str, dark: 
         np.save(bad_path, bad.astype(bool))
     by_file: Dict[int, List[Dict]] = {}
     for r in rows:
-        by_file.setdefault(r["file"], []).append({"idx": r["idx"], "i0": r["i0"], "n": r["n"]})
+        by_file.setdefault(r["file"], []).append({"idx": r["idx"], "i0": r["i0"], "planes": r["planes"],
+                                                 "frames_per_image": r["n"] // r["planes"]})
     tasks = [(files[k].path, rr, stack_path, shape, dark_path, bad_path, float(st["sat_adu"]))
              for k, rr in sorted(by_file.items())]
     ctx = mp.get_context("spawn")

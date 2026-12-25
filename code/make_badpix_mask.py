@@ -20,17 +20,21 @@ exposure, for HOT; ``--sky`` (optional) science files at more than one nod posit
 LOW_RESP and HIGH_RESP: the sky is the per-pixel ``--sky-percentile`` (default 20) over the
 files' mean frames, which leaves out a star that covers a pixel in fewer than 80% of them. The
 response is judged only inside the lit field, ``--lit-margin`` px back from its edge, where the
-sky is below ``--sky-sat-adu`` (``badpix.lit_field``); elsewhere it is not flagged. The flags and thresholds are in ``gnomic_reduce.badpix``.
+sky is below ``--sky-sat-adu`` (``badpix.lit_field``). ``--open-sky`` (optional) are files without field
+stops, for the response where ``--sky`` cannot judge it. ``--outside`` (optional) is an earlier
+DETECTOR_XY mask whose flags are kept outside the region that the darks cover. The flags and thresholds are in ``gnomic_reduce.badpix``.
 
 Outputs (in ``--out``, default ``<out root>/calib_<tag>``)
 ------------------------------------------------------------
 gnomic_master_dark_<tag>.fits, gnomic_noise_<tag>.fits
     Median over the dark files of each file's per-pixel mean and temporal standard deviation,
-    ADU, detector X/Y (float32, 2048 x 2048).
+    ADU, detector X/Y (float32, 2048 x 2048, NaN outside a subframe). The noise is per saved image:
+    single frames, or coadds of GCOADD frames (card GCOADD).
 gnomic_badpix_<tag>.fits
     The bit mask, uint16, detector X/Y, 0 = good; header cards name every bit and threshold.
-gnomic_badpix_<tag>_array.fits
-    The same mask in the cold-test array layout, which readfits' Load mask reads.
+gnomic_badpix_<tag>_array.fits, gnomic_master_dark_<tag>_array.fits
+    The same mask and dark in the cold-test array layout, which readfits' Load mask reads. The mask has the
+    CLIPADU card: a pixel with LOW_CLIP alone is bad only in a frame that reads less than this there.
 badpix_counts_<tag>.csv, badpix_compare_<tag>.csv
     Share of pixels per flag and quadrant; flag-by-flag comparison with ``--compare``.
 badpix_<tag>.png
@@ -129,7 +133,7 @@ def stack_set(name: str, spec: Optional[str], a, work: str) -> Optional[Dict]:
     st = parse_set(spec, a.data_root, a.workers)
     files = inventory.build(st, log=log)
     log(f"{name}: {len(files)} files, EXPTIME {files[0].exptime_s} s, FRAMETIM {files[0].frametime_s} s, "
-        f"{files[0].nframes} frames each; reading up to {a.max_frames or 'all'} frames per file")
+        f"{files[0].nframes} images of {files[0].gcoadd} frame(s) each; reading up to {a.max_frames or 'all'} images per file")
     stats = calib.file_stats([f.path for f in files], work, name, a.workers, a.max_frames, log=log)
     bad = [f.name for f, s in zip(files, stats["status"]) if s != "ok"]
     if bad:
@@ -241,11 +245,16 @@ def main(argv: List[str]) -> int:
     ap.add_argument("--darks", required=True)
     ap.add_argument("--long-darks")
     ap.add_argument("--sky")
+    ap.add_argument("--open-sky")
+    ap.add_argument("--outside")
+    ap.add_argument("--low-resp", type=float, default=0.5)
+    ap.add_argument("--high-resp", type=float, default=1.5)
+    ap.add_argument("--clip-adu", type=float, default=100.0, help="CLIPADU card of the array mask")
     ap.add_argument("--compare")
     ap.add_argument("--data-root", default="/Volumes/RAID64TB/GNOMIC/data")
     ap.add_argument("--out")
     ap.add_argument("--workers", type=int, default=MAX_WORKERS)
-    ap.add_argument("--max-frames", type=int, default=100, help="frames read per file (0 = all)")
+    ap.add_argument("--max-frames", type=int, default=100, help="images read per file (0 = all)")
     ap.add_argument("--nsig", type=float, default=5.0)
     ap.add_argument("--high-dark-adu", type=float, default=8000.0,
                     help="HIGH_DARK cut where the sky is unknown, or everywhere with --high-dark-rule fixed")
@@ -267,7 +276,7 @@ def main(argv: List[str]) -> int:
                                                 f"calib_{a.tag}"))
     t = a.tag
     names = {"dark": f"gnomic_master_dark_{t}.fits", "noise": f"gnomic_noise_{t}.fits",
-             "bits": f"gnomic_badpix_{t}.fits", "bits_a": f"gnomic_badpix_{t}_array.fits",
+             "dark_a": f"gnomic_master_dark_{t}_array.fits", "bits": f"gnomic_badpix_{t}.fits", "bits_a": f"gnomic_badpix_{t}_array.fits",
              "counts": f"badpix_counts_{t}.csv", "compare": f"badpix_compare_{t}.csv",
              "png": f"badpix_{t}.png", "json": f"badpix_{t}.json", "inputs": f"inputs_{t}.csv",
              "md5": f"MD5SUMS_{t}.txt"}
@@ -292,13 +301,16 @@ def main(argv: List[str]) -> int:
     long_dark = calib.nanmedian_rows(ld["stats"]["mean"], ld["ok_rows"]) if ld else None
     sk = stack_set("sky", a.sky, a, work)
     sky = calib.nanpercentile_rows(sk["stats"]["mean"], sk["ok_rows"], a.sky_percentile) if sk else None
+    op = stack_set("open_sky", a.open_sky, a, work)
+    open_sky = calib.nanpercentile_rows(op["stats"]["mean"], op["ok_rows"], a.sky_percentile) if op else None
     log("flags")
     res = badpix.make_mask(dark, noise, early, late, long_dark, d["exptime_s"],
                            ld["exptime_s"] if ld else 0.0, sky, high_dark_adu=a.high_dark_adu,
                            hot_rate=a.hot_rate, nsig=a.nsig, lit_frac=a.lit_frac, lit_margin=a.lit_margin,
                            sky_sat_adu=a.sky_sat_adu,
                            headroom=a.headroom if a.high_dark_rule == "headroom" else None,
-                           full_scale_adu=a.full_scale_adu)
+                           full_scale_adu=a.full_scale_adu, low_resp=a.low_resp, high_resp=a.high_resp,
+                           open_sky=open_sky)
     hd = res["thresholds"]["HIGH_DARK"]
     if hd["rule"] == "headroom":
         log(f"HIGH_DARK by headroom (dark + {hd['headroom']} x sky signal >= {hd['full_scale_adu']} ADU) where the "
@@ -310,6 +322,12 @@ def main(argv: List[str]) -> int:
         log(f"response flags judged on {100 * res['lit'].mean():.1f}% of the detector (lit, unsaturated, "
             f"{a.lit_margin:.0f} px from the field's edge)")
     bits = res["bits"]
+    seen = np.isfinite(dark)
+    if a.outside:
+        if str(fits.getheader(a.outside).get("ARRANGE", "")).strip() != "DETECTOR_XY":
+            raise SystemExit(f"{a.outside}: not a DETECTOR_XY mask")
+        bits[~seen] = fits.getdata(a.outside).astype(np.uint16)[~seen]
+        log(f"outside the darks' region ({100 * (~seen).mean():.1f}% of the detector) the flags are those of {a.outside}")
 
     def head(h: fits.Header, layout: str) -> fits.Header:
         """Add the mask's description cards to a header (``layout`` names the arrangement)."""
@@ -326,6 +344,7 @@ def main(argv: List[str]) -> int:
         h["HOTRATE"] = a.hot_rate
         h["SKYPCT"] = (a.sky_percentile, "sky percentile (response flags)")
         h["MAXFRAME"] = (a.max_frames or 0, "frames read per file (0 = all)")
+        h["OUTMASK"] = (os.path.basename(a.outside) if a.outside else "", "flags outside the darks' region")
         h["GREDVER"] = __version__
         return h
 
@@ -334,10 +353,18 @@ def main(argv: List[str]) -> int:
     hd["ARRANGE"] = "DETECTOR_XY"
     hd["NFILES"] = len(rows)
     hd["EXPTIME"] = d["exptime_s"]
+    hd["FRAMETIM"] = d["files"][0].frametime_s
+    hd["GCOADD"] = (d["files"][0].gcoadd, "frames averaged in each saved image")
     fits.PrimaryHDU(dark.astype(np.float32), header=hd).writeto(os.path.join(out, names["dark"]))
+    ha = hd.copy()
+    ha["ARRANGE"] = "ASSEMBLED"
+    fits.PrimaryHDU(np.ascontiguousarray(detector_to_array(dark.astype(np.float32))), header=ha).writeto(
+        os.path.join(out, names["dark_a"]))
     fits.PrimaryHDU(noise.astype(np.float32), header=hd).writeto(os.path.join(out, names["noise"]))
     fits.PrimaryHDU(bits, header=head(fits.Header(), "DETECTOR_XY")).writeto(os.path.join(out, names["bits"]))
-    fits.PrimaryHDU(detector_to_array(bits).copy(), header=head(fits.Header(), "ASSEMBLED")).writeto(
+    hb = head(fits.Header(), "ASSEMBLED")
+    hb["CLIPADU"] = (a.clip_adu, "LOW_CLIP alone is bad only below this, ADU")
+    fits.PrimaryHDU(np.ascontiguousarray(detector_to_array(bits)), header=hb).writeto(
         os.path.join(out, names["bits_a"]))
 
     import csv
@@ -355,13 +382,13 @@ def main(argv: List[str]) -> int:
             w.writeheader()
             w.writerows(cmp_rows)
     figure(os.path.join(out, names["png"]), dark, noise, bits, crow, t)
-    used = {k: [f.name for f in v["files"]] for k, v in (("darks", d), ("long_darks", ld), ("sky", sk)) if v}
+    used = {k: [f.name for f in v["files"]] for k, v in (("darks", d), ("long_darks", ld), ("sky", sk), ("open_sky", op)) if v}
     with open(os.path.join(out, names["json"]), "x") as fh:
         json.dump({"tag": t, "thresholds": res["thresholds"], "skipped": res["skipped"],
                    "counts": crow, "compare": cmp_rows, "compare_file": a.compare, "files": used,
-                   "specs": {k: v["spec"] for k, v in (("darks", d), ("long_darks", ld), ("sky", sk)) if v},
+                   "specs": {k: v["spec"] for k, v in (("darks", d), ("long_darks", ld), ("sky", sk), ("open_sky", op)) if v},
                    "max_frames": a.max_frames, "sky_percentile": a.sky_percentile, "version": __version__, "argv": sys.argv}, fh, indent=1)
-    allf = [f for v in (d, ld, sk) if v for f in v["files"]]
+    allf = [f for v in (d, ld, sk, op) if v for f in v["files"]]
     inventory.write_table(os.path.join(out, names["inputs"]), allf)
     with open(os.path.join(out, names["md5"]), "x") as fh:
         for k, n in names.items():

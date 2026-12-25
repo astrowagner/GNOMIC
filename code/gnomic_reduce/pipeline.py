@@ -217,7 +217,7 @@ SEED_FILES = ("state_inventory.json", "state_coadd.json", "state_stars.json", "s
 
 
 def nod_groups(side: str, use: Sequence[int], x: Sequence[float], mains: Sequence[Sequence[float]], st: Dict,
-               log=print) -> List[Tuple[str, List[int]]]:
+               log=print, heads: Optional[Sequence[str]] = None) -> List[Tuple[str, List[int]]]:
     """One aperture's coadds, whole or split by nod position.
 
     Parameters
@@ -234,12 +234,15 @@ def nod_groups(side: str, use: Sequence[int], x: Sequence[float], mains: Sequenc
         Setting ``split_nods``.
     log : callable, default print
         Progress output.
+    heads : sequence of str, optional
+        The headers' nod position of this aperture in every coadd ("A" or "B").
 
     Returns
     -------
     groups : list of (str, list of int)
-        ``[(side, use)]``; with ``split_nods``, ``<side>_A`` (the larger X) and ``<side>_B``, as
-        reduce_nomic names a side's two positions, split halfway between the outermost main positions.
+        ``[(side, use)]``; with ``split_nods``, ``<side>_A`` and ``<side>_B``,
+        split halfway between the outermost main positions. A is what the headers call A in most of the
+        coadds; without nod cards it is the larger X, as reduce_nomic names a side's two positions.
 
     Raises
     ------
@@ -251,6 +254,13 @@ def nod_groups(side: str, use: Sequence[int], x: Sequence[float], mains: Sequenc
     xs = [float(m[0]) for m in mains]
     mid = 0.5 * (min(xs) + max(xs))
     a, b = [i for i in use if x[i] >= mid], [i for i in use if x[i] < mid]
+    if heads is not None:
+        in_a = sum(heads[i] == "A" for i in a) + sum(heads[i] == "B" for i in b)
+        in_b = sum(heads[i] == "B" for i in a) + sum(heads[i] == "A" for i in b)
+        if in_b > in_a:
+            a, b = b, a
+        if in_a + in_b:
+            log(f"  {side}: {100 * max(in_a, in_b) / (in_a + in_b):.1f}% of the headers' nod positions agree with the star's")
     if min(len(a), len(b)) < 2 * int(st["prebin"]):
         raise ValueError(f"split_nods: {side} has {len(a)} coadds in nod A and {len(b)} in nod B")
     log(f"  {side}: nod A (X about {np.median([x[i] for i in a]):.0f}) {len(a)} coadds, "
@@ -366,7 +376,7 @@ def run(st: Dict, resume: bool = False, stop_after: Optional[str] = None, redo_f
         _save(work, "inventory", [f.__dict__ for f in files])
     files = [inventory.FileInfo(**d) for d in (files_state or _load(work, "inventory"))]
     f0 = files[0]
-    log(f"inventory: {len(files)} files, {f0.nframes} frames each, EXPTIME {f0.exptime_s} s, FRAMETIM "
+    log(f"inventory: {len(files)} files, {f0.nframes} images of {f0.gcoadd} frame(s) each, EXPTIME {f0.exptime_s} s, FRAMETIM "
         f"{f0.frametime_s} s, {'full frames' if f0.full else f'subframe {f0.ny}x{f0.nx} at ({f0.x0}, {f0.y0})'}")
     if done("inventory"):
         return {"stage": "inventory", "files": len(files)}
@@ -471,7 +481,8 @@ def run(st: Dict, resume: bool = False, stop_after: Optional[str] = None, redo_f
     for k, side in enumerate(st["sides"][:int(st["n_stars"])]):
         log(f"products: {side}: {len(uses[k])} coadds with a good image, background and angle")
         for cn, (label, ii) in enumerate(nod_groups(side, uses[k], [f[k][0] if len(f) > k else np.nan for f in found],
-                                                    mains[k], st, log), 1):
+                                                    mains[k], st, log,
+                                                    [(r.get("nods") or ["", ""])[k] if k < 2 else "" for r in rows]), 1):
             if label in pstate:
                 continue
             pstate[label] = products.run_side(label, cut_paths[k], len(rows), ii, rows, st, out,
@@ -481,7 +492,7 @@ def run(st: Dict, resume: bool = False, stop_after: Optional[str] = None, redo_f
     # coadd table, summary, figure, MD5s
     import csv
     with open(os.path.join(out, "coadds.csv"), "x", newline="") as fh:
-        cols = ["idx", "num", "name", "i0", "n", "t_mid", "t_mid_s", "exptime_s", "angle", "angle_src",
+        cols = ["idx", "num", "name", "i0", "planes", "n", "t_mid", "t_mid_s", "exptime_s", "angle", "angle_src",
                 "angle_computed", "nod", "stars", "why", "bg", "resid_sigma", "status", "sat_px", "max_raw"]
         w = csv.DictWriter(fh, fieldnames=cols)
         w.writeheader()
