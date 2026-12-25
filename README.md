@@ -19,6 +19,8 @@ Data assessment and reduction code for GNOMIC, the upgraded LBTI/NOMIC 10 µm ca
 | `code/gnomic_reduce/` | The reduction package (`reduce-gnomic`); see Reduction below. |
 | `code/sort_night.py` | Sorts a night's raw files into `<target>_<night>/raw`, `Darks_<night>` and `Pupils_<night>` by their headers. Lists only, unless given `--move`; a log lets `--undo` reverse it. |
 | `code/test_sort_night.py` | Tests the sorting on a synthetic night (dry run, move, undo, cut-short files, missing targets, taken names). |
+| `code/add_night_log.py` | Adds the file table of `sort_night.py` to the night's observing log and puts the log in the night's data folders. Shows the text only, unless given `--write`. |
+| `code/test_add_night_log.py` | Tests it on a synthetic night, or on copies of a real log and table. |
 | `code/make_badpix_mask.py` | Master dark, noise map and bit-flag bad-pixel mask from a night's darks. |
 | `code/test_background_separation.py` | Tests how far away in time the background files should be. |
 | `code/check_angles.py` | Checks computed parallactic angles against LBT_PARA/LBT_PAE, from headers. |
