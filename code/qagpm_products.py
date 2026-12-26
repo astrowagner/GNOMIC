@@ -230,11 +230,14 @@ def crossing(r: Sequence[float], t: Sequence[float], level: float = 0.5) -> floa
     Returns
     -------
     r0 : float
-        Linear interpolation of r at the level, after sorting by r.
+        Linear interpolation of r at the level, after sorting by r; NaN when the curve never rises through it.
     """
     k = np.argsort(r)
     r, t = np.asarray(r)[k], np.asarray(t)[k]
-    j = int(np.flatnonzero((t[:-1] < level) & (t[1:] >= level))[0])
+    up = np.flatnonzero((t[:-1] < level) & (t[1:] >= level))
+    if not len(up):
+        return float("nan")
+    j = int(up[0])
     return float(r[j] + (level - t[j]) / (t[j + 1] - t[j]) * (r[j + 1] - r[j]))
 
 
@@ -661,6 +664,27 @@ def write_csv(path: str, rows: Sequence[Dict]) -> None:
         w.writerows({k: f"{v:.4f}" if isinstance(v, (float, np.floating)) else v for k, v in r.items()} for r in rows)
 
 
+def radial_profile(img: np.ndarray, x: np.ndarray, y: np.ndarray, center: Sequence[float], scale: float) -> np.ndarray:
+    """Median profile of a star in rings, over its core.
+
+    Parameters
+    ----------
+    img, x, y : ndarray
+        Image and its pixel coordinates; NaN is left out.
+    center : sequence of float
+        The star (x, y).
+    scale : float
+        One lambda/D in the units of x and y.
+
+    Returns
+    -------
+    p : ndarray, shape (25,)
+        Median in rings 0.1 lambda/D wide from 0, over that of the central 0.15 lambda/D.
+    """
+    r = np.hypot(x - center[0], y - center[1]) / scale
+    return np.array([np.nanmedian(img[(r >= q) & (r < q + 0.1)]) for q in np.arange(25) / 10]) / np.nanmedian(img[r < 0.15])
+
+
 def products(field_npz: str, badpix: str, out: str, cuts: Sequence[str]) -> None:
     """Measure the sequence and write every figure and data product.
 
@@ -710,6 +734,10 @@ def products(field_npz: str, badpix: str, out: str, cuts: Sequence[str]) -> None
         d[(s.y >= 1395) | (s.y <= 1015)] = np.nan
         psf.append((d, p))
     shown[0] = np.mean(whole, axis=0)
+    v = (np.arange(2 * qt.HALF) - qt.HALF + 0.5) / qt.SAMPLING
+    print(f"Lyot stop {qt.LYOT[0]:.2f}-{qt.LYOT[1]:.2f} D. Star without the vortex, first ring (1.2-2.0 lambda/D) over core and level at 0.5-0.6 lambda/D:")
+    for name, q in [(f"star at X {p[0]:.0f}", radial_profile(np.where(s.x < p[0] + 40, d, np.nan), s.x, s.y, p, LOD)) for d, p in psf] + [("model", radial_profile(s.plain, *np.meshgrid(v, v), (0, 0), 1))]:
+        print(f"  {name}: {100 * q[12:20].max():.2f}%, {q[5]:.3f}")
     star = s.mask + np.mean([(w["dx_shape_px"], w["dy_shape_px"]) for w in rows if FIELD[0] <= w["file"] <= FIELD[1]], axis=0)
     close = np.mean([shown[n] for n in range(FIELD[0], FIELD[1] + 1)], axis=0)
     style()
@@ -852,12 +880,14 @@ def main(argv: Sequence[str]) -> int:
     for name in ("field", "badpix", "out"):
         p.add_argument(name)
     p.add_argument("cuts", nargs="+")
+    p.add_argument("--lyot", type=float, nargs=2, metavar=("IN", "OUT"), help="Lyot stop inner and outer diameters, pupil diameters")
     a = ap.parse_args(argv)
     if os.path.exists(a.out):
         ap.error(f"{a.out} exists")
     if a.cmd == "field":
         field(a.raw, a.pattern, a.out, a.workers)
     else:
+        qt.LYOT[:] = a.lyot or qt.LYOT
         products(a.field, a.badpix, a.out, a.cuts)
     return 0
 

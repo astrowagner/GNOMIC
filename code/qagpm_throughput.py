@@ -41,6 +41,7 @@ from scipy import fft, ndimage
 from scipy.optimize import minimize
 
 SCALE = 0.01074                          # arcsec per px
+LYOT = [0.30, 0.95]                       # Lyot stop inner and outer diameters, pupil diameters (approximate)
 # N' band as Procyon's photons fill it: wavelength (um) and weight in 0.3 um steps from 10.15 um. Cold filter curve of
 # Defrere et al. (2016, ApJ 824, 66, Fig. 17; table in github.com/ddefrere/nodrs) times a 6550 K blackbody.
 BAND = ((10.326, 0.1302), (10.596, 0.1636), (10.897, 0.1484), (11.198, 0.1360),
@@ -119,7 +120,7 @@ def extract(raw: str, pattern: str, badpix: str, out: str, first: int, workers: 
     print(f"{len(r)} files -> {out}")
 
 
-def vortex_model(offsets: Sequence[float], co: float = 0.11, stop_out: float = 0.95, stop_in: float = 0.15,
+def vortex_model(offsets: Sequence[float], co: float = 0.11, stop_out: float = None, stop_in: float = None,
                  n: int = 1024, band: Sequence[Tuple[float, float]] = BAND) -> Tuple[np.ndarray, np.ndarray]:
     """Images of a star behind an ideal charge-2 vortex and a Lyot stop.
 
@@ -131,7 +132,7 @@ def vortex_model(offsets: Sequence[float], co: float = 0.11, stop_out: float = 0
         Star offsets along +x from the vortex, lambda/D.
     co : float, default 0.11
         Central obscuration of the pupil, in pupil diameters (assumed).
-    stop_out, stop_in : float
+    stop_out, stop_in : float, default ``LYOT``
         Lyot stop's outer and inner diameters, in pupil diameters (assumed, not GNOMIC's drawing).
     n : int, default 1024
         Grid size; the pupil spans n / ``SAMPLING`` pixels at the effective wavelength.
@@ -145,6 +146,7 @@ def vortex_model(offsets: Sequence[float], co: float = 0.11, stop_out: float = 0
     plain : ndarray, shape (2 HALF, 2 HALF)
         The centered image without the vortex.
     """
+    stop_in, stop_out = LYOT[0] if stop_in is None else stop_in, LYOT[1] if stop_out is None else stop_out
     v = np.arange(n) - n / 2
     u, w = np.meshgrid(v, v)
     r = np.hypot(u, w)
