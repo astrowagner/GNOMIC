@@ -20,7 +20,7 @@ from typing import Dict, List, Optional, Sequence
 import numpy as np
 from scipy import ndimage
 
-from reduce_nomic import geometry, idl
+from reduce_nomic import binning, geometry, idl
 from reduce_nomic.idl import FixPix
 from reduce_nomic.pipeline import preclean_and_bin, write_cube_products
 
@@ -81,6 +81,72 @@ def reference(radius: int, fwhm: float) -> np.ndarray:
     return idl.psf_gaussian(2 * radius, fwhm, centroid=(radius, radius))
 
 
+def bin_groups(t: Sequence[float], n: int, max_gap: float) -> List[np.ndarray]:
+    """Group a chunk's coadds for binning without bridging a pause.
+
+    Parameters
+    ----------
+    t : sequence of float
+        Mid-times, seconds, in order.
+    n : int
+        Coadds per bin (``prebin``).
+    max_gap : float
+        A longer step in time, seconds, starts a new bin.
+
+    Returns
+    -------
+    groups : list of ndarray of int
+        Positions in ``t``. Each stretch without such a pause is split into round(length / n) bins, at
+        least one, of sizes that differ by at most one.
+    """
+    t = np.asarray(t, float)
+    out = []
+    for seg in np.split(np.arange(t.size), np.nonzero(np.diff(t) > max_gap)[0] + 1):
+        if seg.size:
+            out += np.array_split(seg, max(1, int(round(seg.size / n))))
+    return out
+
+
+@contextmanager
+def bins_without_gaps(t_mid: Optional[Sequence[float]], max_gap: Optional[float]):
+    """Make reduce_nomic's pre-binning keep to ``bin_groups``, inside a ``with`` block.
+
+    Parameters
+    ----------
+    t_mid : sequence of float or None
+        Mid-time of every coadd of the chunk, seconds.
+    max_gap : float or None
+        ``bin_max_gap_s``. With either None, reduce_nomic's own bins are kept.
+
+    Yields
+    ------
+    None
+        Within the block ``reduce_nomic.binning.prebin`` bins each group by itself, with its own median,
+        angle and exposure sums.
+    """
+    if t_mid is None or max_gap is None:
+        yield
+        return
+    old = binning.prebin
+
+    def prebin(cube, angles, exptimes, st, index=None):
+        """``binning.prebin`` over ``bin_groups``."""
+        idx = np.arange(cube.shape[0]) if index is None else np.asarray(index, dtype=int)
+        n = int(round(st["prebin"]))
+        if n <= 1:
+            return old(cube, angles, exptimes, st, index)
+        a, e = np.asarray(angles, float), np.asarray(exptimes, float)
+        res = [old(cube, a[g], e[g], {**st, "prebin": max(2, g.size)}, index=idx[g])
+               for g in bin_groups(np.asarray(t_mid, float)[idx], n, float(max_gap))]
+        return tuple(np.concatenate([r[q] for r in res]) for q in range(3))
+
+    binning.prebin = prebin
+    try:
+        yield
+    finally:
+        binning.prebin = old
+
+
 def _chunk(args) -> Dict:
     """Align, center, pre-clean and pre-bin one chunk of one aperture (worker).
 
@@ -112,7 +178,8 @@ def _chunk(args) -> Dict:
         return dict(base, n_in=int(aligned.shape[0]), bad=list(range(aligned.shape[0])), center=None,
                     center_idl=None, center_gauss=None, center_used=None, dropped=str(err), corrs=[],
                     noises=[], peaks=[], binned=None, angles=[], exptimes=[], coadds=[])
-    out = preclean_and_bin(centered, np.asarray(ang), np.asarray(exp), np.asarray(coa), st, cn)
+    with bins_without_gaps(st.get("_t_mid"), st.get("bin_max_gap_s")):
+        out = preclean_and_bin(centered, np.asarray(ang), np.asarray(exp), np.asarray(coa), st, cn)
     res = dict(base, n_in=out["n_in"], bad=out["bad"], center=list(center), center_idl=diag.get("center_idl"),
                center_gauss=diag.get("center_gauss"), center_used=diag.get("center_used"), dropped=None,
                corrs=out["corrs"], noises=out["noises"], peaks=out["peaks"])
@@ -206,7 +273,7 @@ def run_side(side: str, cut_path: str, n_all: int, use: Sequence[int], rows: Seq
     summary : dict
         ``write_cube_products``' summary, plus ``fwhm_px`` (used), ``fwhm_measured``, ``chunks``
         (first and last coadd of each) and ``kept_coadds`` (the coadds the pre-clean kept, in the
-        order they were binned, ``prebin`` at a time within each chunk).
+        order they were binned, by ``bin_groups`` within each chunk).
     """
     if cn != 1:                                  # reduce_nomic keeps thresholds per cube; both nods use cube 1's
         st = {**st, **{q[:-1] + str(cn): v for q, v in st.items() if q.endswith("_1")}}
@@ -225,7 +292,7 @@ def run_side(side: str, cut_path: str, n_all: int, use: Sequence[int], rows: Seq
     if len(chunks) > 1 and len(chunks[-1]) < k // 4:      # fold a short last chunk into the one before
         chunks[-2] += chunks.pop()
     tasks = [(c, cut_path, n_all, ch, [rows[i]["angle"] for i in ch], [rows[i]["exptime_s"] for i in ch],
-              [rows[i]["n"] for i in ch], ref, st, cn) for c, ch in enumerate(chunks)]
+              [rows[i]["n"] for i in ch], ref, dict(st, _t_mid=[rows[i]["t_mid_s"] for i in ch]), cn) for c, ch in enumerate(chunks)]
     ctx = mp.get_context("spawn")
     res: List[Dict] = []
     with ProcessPoolExecutor(max_workers=max(1, min(st["workers"], len(tasks))), mp_context=ctx) as ex:

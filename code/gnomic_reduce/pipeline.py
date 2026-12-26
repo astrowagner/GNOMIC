@@ -433,7 +433,7 @@ def run(st: Dict, resume: bool = False, stop_after: Optional[str] = None, redo_f
         fws = [s[k][4] for s, w in zip(found, why) if w[k] == "ok" and len(s[k]) > 4]
         fmed = f", median FWHM {np.nanmedian(fws):.1f} px" if fws else ""
         log(f"stars: {side}: {dict(Counter(w[k] for w in why))}{fmed}; main positions (x, y, images): {mains[k]}")
-    nstar = sum(1 for s in found if len(s) >= int(st["n_stars"]))
+    nstar = sum(1 for s in found if len(s) >= int(st["n_stars"]) and all(q[2] > 0 for q in s))
     log(f"stars: {nstar}/{len(rows)} coadds with {st['n_stars']} star images; {len(table)} nod positions; "
         f"{sum(1 for x in nod if x < 0)} coadds without a position")
     for t in table:

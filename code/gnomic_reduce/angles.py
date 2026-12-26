@@ -6,6 +6,9 @@ wrap, or LBT_PARA alone when LBT_PAE is missing. Computed: reduce_nomic's
 ``combine.parallactic_angles`` at the coadd's mid-time, from ``ra_hours`` and ``dec_deg`` and the
 LBT's latitude and longitude (reduce_nomic's ``lat`` and ``lng`` settings).
 
+With ``pa_precess``, both kinds get the same correction (``precession``): LBT_PARA and reduce_nomic's formula combine the
+target's J2000 coordinates with the sidereal time of the date, which is off by up to about a degree and changes along a sequence.
+
 ``pa_source``: "auto" uses the headers where valid and computes the rest; "header" leaves
 coadds without a valid header angle at NaN; "compute" computes every coadd.
 """
@@ -98,6 +101,36 @@ def computed_angles(times_iso: Sequence[str], ra_hours: float, dec_deg: float, l
     return out
 
 
+def precession(times_iso: Sequence[str], ra_hours: float, dec_deg: float, lat: float, lng: float) -> np.ndarray:
+    """What to add to angles made from J2000 coordinates taken as those of the date.
+
+    Parameters
+    ----------
+    times_iso : sequence of str
+        UTC times, ISO 8601.
+    ra_hours, dec_deg : float
+        Target RA (hours) and Dec (degrees), J2000.
+    lat, lng : float
+        Observatory latitude and longitude (east positive), degrees.
+
+    Returns
+    -------
+    d : ndarray, shape (n,)
+        Degrees: the angle with the target precessed to the date, turned to the J2000 north, minus the angle from
+        ``computed_angles`` with the J2000 coordinates. Nutation and aberration (under 0.02 degree) are left out.
+    """
+    import astropy.units as u
+    from astropy.coordinates import FK5, SkyCoord
+    from astropy.time import Time
+    eq = Time(parse_time(times_iso[len(times_iso) // 2]))
+    star = SkyCoord(ra_hours * 15.0 * u.deg, dec_deg * u.deg, frame=FK5(equinox="J2000"))
+    now = star.transform_to(FK5(equinox=eq))
+    pole = SkyCoord(0 * u.deg, 90 * u.deg, frame=FK5(equinox=eq)).transform_to(FK5(equinox="J2000"))
+    turn = star.position_angle(pole).wrap_at(180 * u.deg).deg
+    new = np.array(computed_angles(times_iso, now.ra.hour, now.dec.deg, lat, lng)) + turn
+    return (new - np.array(computed_angles(times_iso, ra_hours, dec_deg, lat, lng)) + 180.0) % 360.0 - 180.0
+
+
 UT1_SOURCE = "not computed"
 
 
@@ -122,8 +155,11 @@ def assign(rows: List[Dict], st: Dict) -> Dict:
     have_coords = st["ra_hours"] is not None and st["dec_deg"] is not None
     comp = computed_angles([r["t_mid"] for r in rows], st["ra_hours"], st["dec_deg"], st["lat"], st["lng"]) \
         if have_coords else [None] * len(rows)
+    fix = precession([r["t_mid"] for r in rows], st["ra_hours"], st["dec_deg"], st["lat"], st["lng"]) \
+        if have_coords and st.get("pa_precess") and rows else np.zeros(len(rows))
+    wrap = lambda v: v if v is None else float((v + 180.0) % 360.0 - 180.0)
     diffs = []
-    for r, c in zip(rows, comp):
+    for r, c, dp in zip(rows, comp, fix):
         h = header_angle(r)
         r["angle_computed"] = c
         if c is not None and h is not None:
@@ -136,11 +172,13 @@ def assign(rows: List[Dict], st: Dict) -> Dict:
             r["angle"], r["angle_src"] = c, "computed"
         else:
             r["angle"], r["angle_src"] = float("nan"), "none"
+        r["angle"], r["angle_computed"] = wrap(r["angle"] + dp), wrap(None if c is None else c + dp)
     from collections import Counter
     cnt = Counter(r["angle_src"] for r in rows)
     out = {"n_header": cnt.get("header", 0), "n_computed": cnt.get("computed", 0), "n_none": cnt.get("none", 0)}
     if have_coords:
         out["ut1"] = UT1_SOURCE
+        out["precession_deg"] = [float(fix.min()), float(fix.max())] if len(fix) else []
     if diffs:
         d = np.array(diffs)
         out["header_minus_computed"] = {"median": float(np.median(d)), "max_abs": float(np.max(np.abs(d))), "n": int(d.size)}

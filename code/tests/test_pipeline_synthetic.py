@@ -362,7 +362,7 @@ def main():
     ds = {"settings": {
         "data_root": data, "out_root": os.path.join(work, "reduction"), "folder": "NIGHT", "kind": "SCIENCE",
         "target": "Synth", "ut": "20261219", "dark": os.path.join(calib, "gnomic_master_dark_SYN.fits"),
-        "badpix": os.path.join(calib, "gnomic_badpix_SYN.fits"), "ra_hours": ra_h, "dec_deg": dec_d,
+        "badpix": os.path.join(calib, "gnomic_badpix_SYN.fits"), "ra_hours": ra_h, "dec_deg": dec_d, "pa_precess": False,
         "coadd": 10, "n_stars": 2, "star_fwhm_min": 3.0, "radius": 128, "chunk": 16, "prebin": 2, "bg_n": 3, "workers": 2}}
     ds_path = os.path.join(work, "Synth_UT20261219.json")
     json.dump(ds, open(ds_path, "w"))

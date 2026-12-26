@@ -52,8 +52,8 @@ def check_figure(out: str, st: Dict, rows: Sequence[Dict], found: Sequence[List]
     cmap = plt.get_cmap("viridis")
     for k in range(-1, nn):
         sel = np.nonzero(nod == k)[0]
-        xs = [found[i][0][0] for i in sel if found[i]]
-        ys = [found[i][0][1] for i in sel if found[i]]
+        xs = [found[i][0][0] for i in sel if found[i] and found[i][0][2] > 0]
+        ys = [found[i][0][1] for i in sel if found[i] and found[i][0][2] > 0]
         if xs:
             ax.plot(xs, ys, "o" if k >= 0 else "x", ms=3, color=cmap(k / max(nn - 1, 1)) if k >= 0 else "0.4",
                     label=f"Nod {k}" if k >= 0 else "No position")

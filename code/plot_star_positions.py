@@ -102,8 +102,8 @@ def main(argv=None) -> int:
     snr = np.full((n, 2), np.nan)
     for i, q in enumerate(ss["stars"]):
         if len(q) == 2:
-            P[i] = np.array([s[:2] for s in q])
-            snr[i] = [s[2] for s in q]
+            P[i] = np.array([s[:2] if s[2] > 0 else (np.nan, np.nan) for s in q])      # S/N 0: image not found
+            snr[i] = [s[2] if s[2] > 0 else np.nan for s in q]
     nod = np.array(ss["nod"])
     sizes = sorted(((int((nod == j).sum()), j) for j in set(nod.tolist()) if j >= 0), reverse=True)
     if len(sizes) < 2:

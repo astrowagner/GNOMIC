@@ -38,6 +38,7 @@ GNOMIC_DEFAULTS: Dict[str, Any] = {
     "sat_adu": 11000.0,         # raw value counted as saturated (cold-test plateaus 11.6k-13.9k ADU)
     # coadds
     "coadd": 100,               # consecutive frames per coadd (100 x 12 ms = 1.2 s)
+    "coadd_from": [],           # finished reduction folders whose coadds of the same frames are copied instead of read again
     "coadd_min_frac": 0.5,      # a file's last, shorter coadd is kept if it has this share of ``coadd``
     "coadds_per_file": None,    # at most this many coadds per file, from its start (None = all)
     # stars and nods
@@ -58,6 +59,7 @@ GNOMIC_DEFAULTS: Dict[str, Any] = {
     "pos_tol": 30.0,            # an aperture's image is good only within this many px of one of its main positions
     "main_pos_frac": 0.05,      # a main position holds at least this share of the aperture's images
     "star_fwhm_min": 8.0,       # a peak sharper than this (px) is a hot pixel, not a star (lambda/D is about 25 px at 11 um)
+    "star_snr_frac": 0.2,       # an image is good only with peak S/N at least this share of the aperture's median
     "fwhm_max_ratio": 1.5,      # an image is good only with FWHM at most this times the aperture's median FWHM
     "split_margin": 40.0,       # images within this many px of the SX/DX split are not stars
     "static_px": 0.1,           # 3+ images at one place scattering less than this (px), and faint, are a field feature
@@ -70,6 +72,8 @@ GNOMIC_DEFAULTS: Dict[str, Any] = {
     "bg_balance": False,        # equal frames before and after the coadd, where both sides have some
     "bg_n": 0,                  # most background coadds (nearest in time kept); 0 = no limit
     "bg_min_gap": 1,            # least distance in files between a coadd and its background files
+    "bg_share_s": 12.0,         # "median": an aperture's coadds of one nod within this many seconds share the background coadds of
+                                # the middle one, which saves most of the time; 0 = each coadd its own
     "bg_fit": "median",         # "median"; "scale": a x median + b fitted around the star; "pca": bg_pca_k components of
                                 # the window's coadds; "pcabox": bg_pca_k components of the opposite nod's coadds within
                                 # bg_pca_window_min, in a box around the nod position (gnomic_reduce.pcabox)
@@ -96,6 +100,8 @@ GNOMIC_DEFAULTS: Dict[str, Any] = {
     "pa_source": "auto",        # "auto": LBT_PARA/LBT_PAE where valid, else computed; "header"; "compute"
     "ra_hours": None,           # target RA in hours (ICRS), for computed angles
     "dec_deg": None,            # target Dec in degrees
+    "pa_precess": True,         # angles from the J2000 north, with the target precessed to the date (needs ra_hours, dec_deg);
+                                # False = J2000 coordinates taken as those of the date, as LBT_PARA and reduce_nomic do
     # cut and the reduce_nomic stages
     "sides": None,              # aperture names in product files; default SX, DX for 2 stars, else s1, s2, ...
     "radius": 200,              # half size of the cut, pixels
@@ -103,6 +109,7 @@ GNOMIC_DEFAULTS: Dict[str, Any] = {
     "split_nods": False,        # align, select and bin each nod position by itself: cube 1 is nod A (the larger X), cube 2 nod B
     "chunk": 200,               # coadds per chunk (each chunk is aligned and centered on its own median)
     "prebin": 10,               # coadds per binned frame (10 x 1.2 s = 12 s)
+    "bin_max_gap_s": 45.0,      # a binned frame holds no coadds on both sides of a longer pause, such as the other nod; None = may
     "pre_corr_thresh_1": 0.90,  # pre-clean thresholds (reduce_nomic's are 0.99, 1.05 and 0.95)
     "pre_noise_thresh_1": 1.5,
     "pre_peak_thresh_1": 0.7,

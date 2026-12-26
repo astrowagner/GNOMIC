@@ -8,6 +8,7 @@ Usage
 Writes the same 100 frames as single images and as 10 co-adds of 10 (16-bit, BSCALE 0.25, BZERO 8192), coadds both
 with ``gnomic_reduce.coadd`` and compares them. Prints ``ALL OK``; an assertion fails otherwise.
 """
+import json
 import os
 import sys
 import tempfile
@@ -50,6 +51,26 @@ def main() -> None:
     for x, y in zip(a[1], b[1]):
         assert x["n"] == y["n"] == x["n_read"] == y["n_read"] == 50, (x["n"], y["n"], x["n_read"], y["n_read"])
         assert abs(x["t_mid_s"] - y["t_mid_s"]) < 1e-9 and abs(x["exptime_s"] - y["exptime_s"]) < 1e-9 and y["nods"] == ["A", "B"]
+    # a run that stopped goes on, and another folder's coadds are taken over, with nothing read again
+    quiet = dict(log=lambda *a: None)
+    want = np.array(res[1][0])
+    d = root + "/g1"
+    lines = open(d + "/work/coadd_done.jsonl").read().splitlines(True)
+    assert len(lines) == 2
+    st = dict(data_root=root, folder="g1", kind="", target="", ut="20261225", files=None, exclude=[], workers=1, coadd=50, coadd_min_frac=0.5,
+              coadds_per_file=None, sat_adu=11000.0)
+    files = inventory.build(st, **quiet)
+    read = coadd._file_task
+    with open(d + "/work/state_coadd.json", "w") as fh:
+        json.dump(res[1][1], fh, default=str)
+    os.makedirs(root + "/new/work")
+    os.rename(files[0].path, files[0].path + ".away")                      # reading would now fail
+    for work, extra in ((d + "/work", {}), (root + "/new/work", {"coadd_from": [d]})):
+        rows = coadd.plan(files, st)
+        stack, rows = coadd.run(files, rows, dict(st, **extra), work, None, None, **quiet)
+        assert np.array_equal(stack, want) and [r["n_read"] for r in rows] == [50, 50], work
+    assert read is coadd._file_task
+    assert coadd.reuse(d, coadd.plan(files, st), (2, 64, 96), root + "/new/work/coadds.f32", np.ones((64, 96)), [], **quiet) == {}     # another dark
     print("ALL OK: coadds agree to 1/8 ADU, with the same times, exposures and frame counts")
 
 

@@ -20,7 +20,7 @@ Everything else is KLIP-TPE's own ``generic`` command, run with these loaders an
 space changed for GNOMIC:
 
 - ``filter``, the high-pass width, is searched to 25 NOMIC pixels (0.0179 arcsec) in GNOMIC's
-  pixels, not to 25 px, and starts from the same angular width;
+  pixels, not to 25 px, and starts from the same angular width (``--filter-max`` sets another end);
 - ``anglemax`` is held open when the field rotates less than ``MIN_SPAN_DEG``: its floor is
   20 deg, so it could not act;
 - ``comb_type``, the combination of the derotated frames, is searched among ``COMB_TYPES`` for each
@@ -34,7 +34,7 @@ Usage
     klip-tpe-gnomic REDUCTION [--tag TAG] [--workers N] [--resume] [--smoke] [--no-show]
                     [--sides SX DX] [--ann-arcsec 0 0.7 1.5 ...] [--n-iter N ...] [--n-init N ...]
                     [--comb-type search|nwadi|mean|median] [--mean-sub search|none|spatial|temporal|both]
-                    [--use-contrast C ...] [--pxscale S] [--lam M] [--dry-run] [-- KLIP-TPE OPTIONS]
+                    [--filter-max PX] [--use-contrast C ...] [--pxscale S] [--lam M] [--dry-run] [-- KLIP-TPE OPTIONS]
 
 ``REDUCTION`` is a finished ``reduce-gnomic`` output folder, such as ``Procyon_UT20261219``. The run
 goes to ``REDUCTION/klip_tpe/run_<REDUCTION's name>_<TAG>``, so that the live window, which KLIP-TPE
@@ -214,7 +214,7 @@ def add_comb_type(space) -> None:
                                             base="comb_type", partition=pid, doc="combination of the derotated frames"))
 
 
-def install(pxscale: float, comb_type: Optional[str] = None) -> None:
+def install(pxscale: float, comb_type: Optional[str] = None, filter_max: Optional[int] = None) -> None:
     """Make this process's ``klip-tpe generic`` read GNOMIC reductions.
 
     Parameters
@@ -224,6 +224,8 @@ def install(pxscale: float, comb_type: Optional[str] = None) -> None:
     comb_type : str or None, default None
         "search" searches the combination of the derotated frames, a name of ``COMB_TYPES`` fixes it, and
         None leaves KLIP-TPE's own, as for a resumed run, whose space comes from its checkpoint.
+    filter_max : int, optional
+        Widest high-pass searched, px (default ``FILTER_NOMIC``'s, in GNOMIC's pixels).
 
     Returns
     -------
@@ -254,7 +256,7 @@ def install(pxscale: float, comb_type: Optional[str] = None) -> None:
         f = NOMIC_PXSCALE / pxscale
         for p in space.params:
             if p.name == "filter" or p.name.startswith("filter_"):
-                p.hi = type(p.hi)(round(FILTER_NOMIC[0] * f))
+                p.hi = type(p.hi)(filter_max or round(FILTER_NOMIC[0] * f))
                 p.default = type(p.default)(round(FILTER_NOMIC[1] * f))
         if comb_type == "search":
             add_comb_type(space)
@@ -313,7 +315,7 @@ def data_args(reduction: str, sides: Optional[Sequence[str]], pxscale: float, la
             + ["--pxscale", f"{pxscale:g}", "--lam", f"{lam:g}", "--diam", "8.4", "--fwhm-px", f"{np.median(fw):.2f}"])
 
 
-def annuli(half: int, pxscale: float) -> List[float]:
+def annuli(half: int, pxscale: float, filter_max: Optional[int] = None) -> List[float]:
     """Default annulus edges for a cut.
 
     Parameters
@@ -322,6 +324,8 @@ def annuli(half: int, pxscale: float) -> List[float]:
         Half size of the frames, px.
     pxscale : float
         Plate scale, arcsec per px.
+    filter_max : int, optional
+        Widest high-pass, px (default ``FILTER_NOMIC``'s).
 
     Returns
     -------
@@ -330,7 +334,7 @@ def annuli(half: int, pxscale: float) -> List[float]:
         frame's border) inside the frame, then that limit itself, rounded down to 0.1 arcsec, when
         it adds at least 0.3 arcsec: 0, 0.7, 1.5, 1.9 for 200 px and all of them for 440 px.
     """
-    lim = (half - round(FILTER_NOMIC[0] * NOMIC_PXSCALE / pxscale) / 2) * pxscale
+    lim = (half - (filter_max or round(FILTER_NOMIC[0] * NOMIC_PXSCALE / pxscale)) / 2) * pxscale
     edges = [e for e in ANN_ARCSEC if e <= lim]
     last = np.floor(lim * 10) / 10
     if len(edges) < len(ANN_ARCSEC) and last - edges[-1] >= 0.3:
@@ -388,6 +392,7 @@ def main(argv: Sequence[str]) -> int:
     ap.add_argument("--n-init", type=int, nargs="+", default=[100])
     ap.add_argument("--comb-type", choices=("search",) + COMB_TYPES, default="search")
     ap.add_argument("--mean-sub", choices=("search",) + MEAN_SUBS, default="search")
+    ap.add_argument("--filter-max", type=int)
     ap.add_argument("--use-contrast", type=float, nargs="+")
     ap.add_argument("--pxscale", type=float, default=PXSCALE)
     ap.add_argument("--lam", type=float, default=LAM)
@@ -416,7 +421,7 @@ def main(argv: Sequence[str]) -> int:
     else:
         from astropy.io import fits
         half = int(fits.getheader(data[1])["NAXIS1"]) // 2
-        edges = [e / a.pxscale for e in (a.ann_arcsec or annuli(half, a.pxscale))]
+        edges = [e / a.pxscale for e in (a.ann_arcsec or annuli(half, a.pxscale, a.filter_max))]
         n_iter, n_init = ([str(v) for v in fill(q, len(edges) - 1)] for q in (a.n_iter, a.n_init))
         if a.smoke:
             edges, n_iter, n_init = edges[:2], ["6"], ["4"]
@@ -438,7 +443,7 @@ def main(argv: Sequence[str]) -> int:
     except ImportError as exc:
         print(f"klip-tpe is not installed here ({exc}); see the README's KLIP-TPE section", file=sys.stderr)
         return 2
-    install(a.pxscale, None if a.resume else a.comb_type)
+    install(a.pxscale, None if a.resume else a.comb_type, a.filter_max)
     sys.argv = ["klip-tpe"] + cmd
     out = cli.main(cmd)
     return int(out or 0)

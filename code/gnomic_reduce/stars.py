@@ -18,13 +18,15 @@ Apertures: GNOMIC's cold field stops put SX below DX on the detector (smaller de
 with ``n_stars`` = 2 the frame is split at ``aperture_split_y`` and each half is searched for one
 image: s1 = SX (below the split), s2 = DX (above it). By default the split is found from the data:
 the midpoint of the two groups (two-means) of the Y positions of the two brightest images in up to
-24 coadds spread over the sequence. A coadd missing either image has none. With another
+24 coadds spread over the sequence. An aperture whose image is not found holds ``NO_IMAGE``, and
+the other aperture's image is kept. With another
 ``n_stars`` the images are ordered by detector X.
 
 Each image's FWHM is measured (``image_fwhm``) on the background-subtracted coadd.
 
-Good images (``aperture_good``), per aperture: an image is good when the coadd has all
-``n_stars`` images, it lies more than ``split_margin`` from the SX/DX split, its FWHM is at most
+Good images (``aperture_good``), per aperture: an image is good when it was
+found, it lies more than ``split_margin`` from the SX/DX split, its peak S/N is at least ``star_snr_frac`` of
+the aperture's median, its FWHM is at most
 ``fwhm_max_ratio`` times the aperture's median, and it lies within ``pos_tol`` of one of the
 aperture's main positions (running clusters of ``nod_tol``, over the images that pass the first
 tests, that hold at least ``main_pos_frac`` of them). A cluster of 3 or more images whose
@@ -52,6 +54,10 @@ import numpy as np
 from scipy import ndimage
 
 from .badpix import robust_sigma
+
+
+NO_IMAGE = (-1.0e5, -1.0e5, 0.0, 0.0)
+"""tuple : stands for an aperture's image that was not found (x, y, snr, peak): far outside any frame, S/N 0."""
 
 
 def nblur(img: np.ndarray, sigma: float) -> np.ndarray:
@@ -225,17 +231,16 @@ def find_apertures(img: np.ndarray, st: Dict, allowed: np.ndarray, split_y: floa
     Returns
     -------
     stars : list of (x, y, snr, peak)
-        ``[SX, DX]`` as ``find_stars`` gives them, or an empty list when either is missing.
+        ``[SX, DX]`` as ``find_stars`` gives them, with ``NO_IMAGE`` for one that is missing; an empty list when both
+        are.
     """
     yy = np.arange(img.shape[0])[:, None]
     one = dict(st, n_stars=1)
     out = []
     for half in (yy < split_y, yy >= split_y):
         f = find_stars(img, one, allowed & half)
-        if not f:
-            return []
-        out.append(f[0])
-    return out
+        out.append(f[0] if f else NO_IMAGE)
+    return out if any(q[2] > 0 for q in out) else []
 
 
 def aperture_split(ys: Sequence[float], min_gap: float) -> float:
@@ -289,6 +294,9 @@ def image_fwhm(img: np.ndarray, x: float, y: float, half: int = 30) -> float:
     fwhm : float
         ``products.measure_fwhm`` of the cut minus its NaN-ignoring median, pixels; NaN when it
         cannot be measured.
+        A width under 8 px is measured again on the 3 x 3 median of the cut, and that one is taken when it shows a
+        star (a peak within 10 px, over 15 times the noise, 8 px or wider), so that a bad pixel on a star does not
+        make it a hot pixel.
     """
     from .products import measure_fwhm
     ny, nx = img.shape
@@ -300,6 +308,17 @@ def image_fwhm(img: np.ndarray, x: float, y: float, half: int = 30) -> float:
         warnings.simplefilter("ignore", RuntimeWarning)
         c = c - np.nanmedian(c)
     f = measure_fwhm(c, r_max=half)
+    if f is None or f < 8.0:                   # one bad pixel on a star looks like this: look again without single pixels
+        d = np.nan_to_num(c, nan=0.0)
+        n = np.isfinite(c).astype(float)
+        d = ndimage.median_filter(np.where(n > 0, d, nblur(c, 2.0)), size=3)
+        q = int(np.nanargmax(d))
+        qy, qx = divmod(q, d.shape[1])
+        noise = robust_sigma(np.diff(d, axis=1)[np.isfinite(np.diff(d, axis=1))])
+        if np.hypot(qx - (xi - max(xi - half, 0)), qy - (yi - max(yi - half, 0))) < 10 and d[qy, qx] > 15 * noise:
+            g = measure_fwhm(d, r_max=half)
+            if g is not None and g >= 8.0:
+                f = g
     return float("nan") if f is None else float(f)
 
 
@@ -312,7 +331,7 @@ def aperture_good(stars: Sequence[List], st: Dict, split_y: float = None) -> Tup
         Per coadd, its star images (``run``): (x, y, snr, peak[, fwhm]).
     st : dict
         Settings ``n_stars``, ``nod_tol``, ``pos_tol``, ``main_pos_frac``, ``fwhm_max_ratio``,
-        ``split_margin``, ``static_px``, ``static_snr_frac``.
+        ``split_margin``, ``static_px``, ``static_snr_frac``, ``star_snr_frac``.
     split_y : float, optional
         Detector Y of the SX/DX split; None skips the split test.
 
@@ -322,7 +341,8 @@ def aperture_good(stars: Sequence[List], st: Dict, split_y: float = None) -> Tup
         Per coadd, one flag per aperture.
     why : list of list of str
         Per coadd and aperture: "ok", "missing", "split" (at the split line), "fwhm" (broader
-        than allowed), "fixed" (a field feature that does not move) or "position" (away from
+        than allowed), "faint" (peak S/N under ``star_snr_frac`` of the aperture's median: a noise peak in a coadd
+        without the star), "fixed" (a field feature that does not move) or "position" (away from
         every main position). The first failing test is named, in that order.
     mains : list of list
         Per aperture, its main positions as [x, y, n_images]: running clusters (``nod_tol``) of
@@ -333,17 +353,20 @@ def aperture_good(stars: Sequence[List], st: Dict, split_y: float = None) -> Tup
     why = [["missing"] * nst for _ in range(n)]
     mains: List[List] = []
     for k in range(nst):
-        idx = [i for i in range(n) if len(stars[i]) >= nst]
+        idx = [i for i in range(n) if len(stars[i]) >= nst and stars[i][k][2] > 0]      # S/N 0: NO_IMAGE
         pos = {i: np.array(stars[i][k][:2], float) for i in idx}
         fw = {i: (float(stars[i][k][4]) if len(stars[i][k]) > 4 and stars[i][k][4] is not None else float("nan"))
               for i in idx}
         finite = [v for v in fw.values() if np.isfinite(v)]
         fmed = float(np.median(finite)) if finite else float("nan")
+        smed = float(np.median([stars[i][k][2] for i in idx])) if idx else 0.0
         for i in idx:
             if split_y is not None and abs(pos[i][1] - float(split_y)) <= float(st["split_margin"]):
                 why[i][k] = "split"
             elif np.isfinite(fmed) and not (fw[i] <= float(st["fwhm_max_ratio"]) * fmed):
                 why[i][k] = "fwhm"
+            elif stars[i][k][2] < float(st.get("star_snr_frac") or 0.0) * smed:
+                why[i][k] = "faint"
             else:
                 why[i][k] = "ok"
         sharp = [i for i in idx if why[i][k] == "ok"]      # main positions from sharp images only
@@ -405,7 +428,7 @@ def _stars_task(args) -> List[Tuple[int, List]]:
         if bg is not None:
             img = sub_background(img, bg, allowed)
         found = find_stars(img, st, allowed) if split_y is None else find_apertures(img, st, allowed, split_y)
-        res.append((int(i), [tuple(f) + (image_fwhm(img, f[0], f[1]),) for f in found]))
+        res.append((int(i), [tuple(f) + (image_fwhm(img, f[0], f[1]) if f[2] > 0 else float("nan"),) for f in found]))
     return res
 
 
@@ -540,7 +563,7 @@ def nod_positions(stars: Sequence[List], rows: Sequence[Dict], st: Dict) -> Tupl
     members: List[List[int]] = []
     label = [-1] * len(stars)
     for i, s in enumerate(stars):
-        if len(s) < int(st["n_stars"]):
+        if len(s) < int(st["n_stars"]) or any(q[2] <= 0 for q in s[:int(st["n_stars"])]):
             continue
         nst = int(st["n_stars"])
         p = np.array([q[:2] for q in s[:nst]])

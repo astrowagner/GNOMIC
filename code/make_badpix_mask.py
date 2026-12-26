@@ -109,6 +109,31 @@ def log(msg: str) -> None:
     print(time.strftime("%H:%M:%S"), msg, flush=True)
 
 
+def saved_stats(folder: str, name: str, n: int) -> Optional[Dict]:
+    """Open an earlier run's per-file statistics.
+
+    Parameters
+    ----------
+    folder : str
+        Its ``work_<tag>`` folder.
+    name : str
+        Set name.
+    n : int
+        Files in the set; the earlier run must have read the same ones.
+
+    Returns
+    -------
+    stats : dict or None
+        As from ``calib.file_stats``, without ``max_raw``; None when the folder does not hold this set at this size.
+    """
+    paths = [os.path.join(folder, f"{name}_{k}.f32") for k in ("mean", "std")]
+    if not all(os.path.isfile(p) and os.path.getsize(p) == n * 2048 * 2048 * 4 for p in paths):
+        return None
+    mean, std = (np.memmap(p, np.float32, "r", shape=(n, 2048, 2048)) for p in paths)
+    return {"mean": mean, "std": std, "n": [0] * n, "max_raw": [0] * n,
+            "status": ["ok" if np.isfinite(mean[i, ::64, ::64]).any() else "no data" for i in range(n)]}
+
+
 def stack_set(name: str, spec: Optional[str], a, work: str) -> Optional[Dict]:
     """Read one file set and take its per-file statistics.
 
@@ -134,7 +159,11 @@ def stack_set(name: str, spec: Optional[str], a, work: str) -> Optional[Dict]:
     files = inventory.build(st, log=log)
     log(f"{name}: {len(files)} files, EXPTIME {files[0].exptime_s} s, FRAMETIM {files[0].frametime_s} s, "
         f"{files[0].nframes} images of {files[0].gcoadd} frame(s) each; reading up to {a.max_frames or 'all'} images per file")
-    stats = calib.file_stats([f.path for f in files], work, name, a.workers, a.max_frames, log=log)
+    stats = saved_stats(a.stats_from, name, len(files)) if a.stats_from else None
+    if stats:
+        log(f"{name}: per-file statistics taken from {a.stats_from}")
+    else:
+        stats = calib.file_stats([f.path for f in files], work, name, a.workers, a.max_frames, log=log)
     bad = [f.name for f, s in zip(files, stats["status"]) if s != "ok"]
     if bad:
         log(f"{name}: {len(bad)} files failed: {bad[:5]}")
@@ -246,6 +275,7 @@ def main(argv: List[str]) -> int:
     ap.add_argument("--long-darks")
     ap.add_argument("--sky")
     ap.add_argument("--open-sky")
+    ap.add_argument("--stats-from", help="work folder of an earlier run on the same file sets, to save reading them again")
     ap.add_argument("--outside")
     ap.add_argument("--low-resp", type=float, default=0.5)
     ap.add_argument("--high-resp", type=float, default=1.5)

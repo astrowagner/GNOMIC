@@ -86,10 +86,11 @@ python3 make_badpix_mask.py --tag UT20261219 \
 - **Files:** the master dark, the noise map, the mask in detector X/Y and a copy in the cold-test array layout for readfits, plus counts, the comparison with the cold-test mask and a figure.
 - **Flags and thresholds:** `code/gnomic_reduce/badpix.py`.
 - **`--max-frames`:** frames read per dark file (default 100).
+- **`--stats-from`:** the `work_<tag>` folder of an earlier mask made from the same files, to try other limits without reading them again.
 
 ### 2. Reduce a Dataset
 
-Datasets are JSON files in `code/gnomic_reduce/config/datasets/`: `Procyon_UT20261219`, `EpsEri_UT20261219` and `Castor_UT20261220`.
+Datasets are JSON files in `code/gnomic_reduce/config/datasets/`: `Procyon_UT20261219` (its last 348 files), `Procyon_UT20261219_all` (the complete sequence), `EpsEri_UT20261219`, `Castor_UT20261220` and `Merak_UT20261225`.
 
 ```
 reduce-gnomic Procyon_UT20261219 --files 1484 1523 --workers 24 --stop-after stars   # a 40-file test, up to nods
@@ -100,7 +101,19 @@ reduce-gnomic EpsEri_UT20261219 --workers 24                                    
 - **Output:** `/Volumes/RAID64TB/GNOMIC/reduction/<dataset>[_f<first>-<last>]/`.
 - **`--set NAME=VALUE`:** overrides any setting (`code/gnomic_reduce/config.py`), e.g. `--set bg_window_min=10 --set bg_min_frames=1000 --set bg_fit=scale`.
 - **`--resume`:** continues a run from its last finished stage. A new `--set` affects only the stages still to run.
+- **`--redo-from STAGE`** (with `--resume`): moves the results of `stars`, `angles`, `background` or `products` and everything after them into `prev_<UTC>/` and makes them again.
+- **`coadd_from`:** finished reductions whose coadds are copied instead of read again from the raw files. They must have the same dark and the same frames per coadd. A coadd stage that stopped goes on at the file where it stopped.
+- **Angles:** computed and header angles are corrected for precession from J2000 to the date (`pa_precess`), 0.1 to 0.8 deg for these stars and changing through the night.
+- **Background:** coadds of one nod within `bg_share_s` (12 s) share their background median.
+- **Binning:** a binned frame never holds coadds from both sides of a pause longer than `bin_max_gap_s` (45 s), such as the other nod.
 - **`--dry-run`:** lists the files and settings.
+
+The complete Procyon sequence, from the bad-pixel mask to KLIP-TPE:
+
+```
+bash ~/code/GNOMIC/code/run_procyon_ut20261219_all.sh prep 12     # mask, then reduction
+bash ~/code/GNOMIC/code/run_procyon_ut20261219_all.sh tpe 12      # after a look at the products
+```
 
 ### 3. Background Separation Test
 
@@ -146,6 +159,7 @@ klip-tpe-gnomic /Volumes/RAID64TB/GNOMIC/reduction/Procyon_UT20261219_wide --wor
   Cuts keep only the lit field on the aperture's own side of the crossed field stops (`cut_field_margin`, `cut_other_star_r`), so coverage falls with radius; KLIP-TPE places injections and noise apertures only where at least 40% of the frames have data.
 - **Combination and mean subtraction:** each partition searches how its derotated frames are combined (`comb_type`: `nwadi`, noise-weighted; `mean`; `median`) and which means are subtracted before KLIP (`mean_sub`: `none`; `spatial`, each frame's; `temporal`, the references' mean frame; `both`). `--comb-type` and `--mean-sub` fix them, such as `--comb-type nwadi --mean-sub none`, the setting of runs before 2026-12-23. `--resume` keeps the space that a run started with.
 - **Plate scale:** `--pxscale`, default 0.01074 arcsec per px (NOMIC's, scaled by the pixel sizes), not measured on sky.
+- **High-pass filter:** `--filter-max PX` sets the widest one searched; the default is 42 px.
 - **Other KLIP-TPE options** go after `--`.
 
 ### 5. Angle Check From Headers

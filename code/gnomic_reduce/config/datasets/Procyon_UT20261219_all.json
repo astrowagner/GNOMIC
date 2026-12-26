@@ -1,0 +1,23 @@
+{
+ "settings": {
+  "folder": "UT20261218",
+  "kind": "SCIENCE",
+  "target": "Procyon",
+  "ut": "20261219",
+  "files": [1, 1913],
+  "exclude": [1832],
+  "dark": "/Volumes/RAID64TB/GNOMIC/reduction/calib_UT20261219/gnomic_master_dark_UT20261219.fits",
+  "coadd_from": ["/Volumes/RAID64TB/GNOMIC/reduction/Procyon_UT20261219"],
+  "badpix": "/Volumes/RAID64TB/GNOMIC/reduction/calib_UT20261219_v2/gnomic_badpix_UT20261219_v2.fits",
+  "badpix_bits": 65534,
+  "star_guess": [[1237, 578], [801, 580], [1256, 1170], [819, 1172]],
+  "aperture_split_y": 880,
+  "ra_hours": 7.655033194,
+  "dec_deg": 5.224987556,
+  "pa_source": "auto",
+  "split_nods": true,
+  "radius": 440,
+  "prebin": 20
+ },
+ "notes": "Procyon, night of UT 2026-12-19, every science file without the Q-AGPM: 1-1913, 07:31 to 12:29 UT, 11.86 ms exposure, 12 ms period, full frames, 100 to 500 frames each (1832 is a single frame and left out). The same setup and nod positions throughout, seen in 88 sampled files. LOW_CLIP (bit 1) alone counts as good: those pixels work on sky. Cuts of 440 px and nods A and B apart, for KLIP-TPE. 20 coadds per binned frame: about 118 s of clock time in files 1-1448, at most 0.9 deg of field rotation. Coordinates as in Procyon_UT20261219."
+}

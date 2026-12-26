@@ -90,7 +90,7 @@ def main(argv):
         print(f"search region: {100 * allowed.mean():.1f}% of the frame")
     stars = ss["stars"]
     for k in range(int(st["n_stars"])):
-        p = np.array([s[k][:3] for s in stars if len(s) > k])
+        p = np.array([s[k][:3] for s in stars if len(s) > k and s[k][2] > 0])
         if not p.size:
             continue
         print(f"{names[k]}: X median {np.median(p[:, 0]):.1f} (1-99%: {np.percentile(p[:, 0], 1):.1f} to "
@@ -113,6 +113,8 @@ def main(argv):
         if allowed is not None and 0 < allowed.mean() < 1:
             ax.contour(allowed.astype(float), levels=[0.5], colors="white", linewidths=0.6)
         for k, s in enumerate(stars[i]):
+            if s[2] <= 0:
+                continue
             ax.plot(s[0], s[1], "o", mfc="none", mec="white" if k == 0 else "cyan", ms=10, mew=1)
         ax.set_title(f"Coadd {i}, File {rows[i]['num']}", fontsize=8)
         ax.set_xlabel("Detector X (px)")
@@ -121,7 +123,7 @@ def main(argv):
     i0 = idx[0]
     img = np.array(stack[i0], dtype=np.float32)
     for k, ax in enumerate(axs[1, :2]):
-        if len(stars[i0]) <= k:
+        if len(stars[i0]) <= k or stars[i0][k][2] <= 0:
             ax.set_axis_off()
             continue
         x, y = int(round(stars[i0][k][0])), int(round(stars[i0][k][1]))
@@ -140,7 +142,7 @@ def main(argv):
     t = np.array([r["t_mid_s"] for r in rows]) / 60.0
     vc = plt.get_cmap("viridis")
     for k, (mk, lab) in enumerate(zip(("o", "s"), names)):
-        sel = [j for j, s in enumerate(stars) if len(s) > k]
+        sel = [j for j, s in enumerate(stars) if len(s) > k and s[k][2] > 0]
         if not sel:
             continue
         xs = np.array([stars[j][k][0] for j in sel])

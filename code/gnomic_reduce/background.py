@@ -126,6 +126,41 @@ def choose_background(i: int, k: int, t_s: np.ndarray, file_k: np.ndarray, good:
     return out
 
 
+def share_backgrounds(bgs: List[List[List[int]]], k: int, t_s: np.ndarray, stars: Sequence[List], share_s: float) -> None:
+    """Give neighboring coadds of one nod the same background coadds.
+
+    Parameters
+    ----------
+    bgs : list of list of list of int
+        Background coadds per coadd and aperture (``choose_background``). Changed in place.
+    k : int
+        Aperture.
+    t_s : ndarray, shape (n,)
+        Mid-times, seconds.
+    stars : sequence of list
+        Star images of every coadd.
+    share_s : float
+        Longest time from the first to the last coadd of a group, seconds.
+
+    Returns
+    -------
+    None
+        Coadds with a background, in time order, are grouped while the star stays within 20 px and the group within
+        ``share_s``; each group takes the coadds chosen for its middle member.
+    """
+    use = sorted((i for i in range(len(bgs)) if bgs[i][k]), key=lambda i: t_s[i])
+    a = 0
+    while a < len(use):
+        b = a + 1
+        x, y = stars[use[a]][k][:2]
+        while b < len(use) and t_s[use[b]] - t_s[use[a]] <= share_s and np.hypot(stars[use[b]][k][0] - x, stars[use[b]][k][1] - y) < 20:
+            b += 1
+        js = bgs[use[(a + b - 1) // 2]][k]
+        for i in use[a:b]:
+            bgs[i][k] = js
+        a = b
+
+
 def disk_mask(shape: Tuple[int, int], centers: Sequence[Tuple[float, float]], r: float) -> np.ndarray:
     """Pixels within a radius of any of several centers.
 
@@ -178,16 +213,35 @@ def median_background(js: Sequence[int], stars: Sequence[List], rad: float, stac
     """
     ny, nx = stack.shape[1:]
     med = np.empty((ny, nx), np.float32)
+    if len(js) == 1:
+        med[:] = stack[js[0]]
+        med[disk_mask((ny, nx), [s[:2] for s in stars[js[0]]], rad)] = np.nan
+        return med
     masks = {j: disk_mask((ny, nx), [s[:2] for s in stars[j]], rad) for j in js}
+    hidden = np.logical_or.reduce(list(masks.values()))
+    m = len(js)
+    kth = (m - 1) // 2, m // 2
+    rows_per = max(1, min(rows_per, 32))
     for y0 in range(0, ny, rows_per):
         y1 = min(y0 + rows_per, ny)
-        blk = np.empty((len(js), y1 - y0, nx), np.float32)
+        blk = np.empty((m, y1 - y0, nx), np.float32)
         for q, j in enumerate(js):
             blk[q] = stack[j, y0:y1]
-            blk[q][masks[j][y0:y1]] = np.nan
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)
-            med[y0:y1] = np.nanmedian(blk, axis=0) if len(js) > 1 else blk[0]
+        some = hidden[y0:y1]                   # pixels that a mask touches, or that hold NaN, take the slow way
+        some = some | ~np.isfinite(blk.sum(axis=0))
+        part = None
+        if some.any():
+            part = blk[:, some]
+            for q, j in enumerate(js):
+                part[q][masks[j][y0:y1][some]] = np.nan
+            blk[:, some] = 0.0
+        v = np.partition(blk.reshape(m, -1).T.copy(), kth, axis=1)
+        out = (0.5 * (v[:, kth[0]] + v[:, kth[1]])).reshape(y1 - y0, nx)
+        if part is not None:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                out[some] = np.nanmedian(part, axis=0)
+        med[y0:y1] = out
     return med
 
 
@@ -680,7 +734,7 @@ def _task(args) -> List[Dict]:
         row = {"idx": i, "bg": [list(js) for js in jss], "status_sides": [], "cut0": [],
                "resid_sigma_sides": [], "n_bg": [len(js) for js in jss]}
         done: Dict = {}
-        meds: Dict = {}
+        meds = _G.setdefault("meds", {})            # the last few medians, for the coadds that share them
         saved = False
         for k, c in enumerate(_G["cuts"]):
             js = jss[k]
@@ -693,6 +747,8 @@ def _task(args) -> List[Dict]:
             key = (tuple(js), k if st.get("bg_fit", "median") != "median" else None)
             if key not in done:
                 if st["bg_mode"] != "spatial" and tuple(js) not in meds:
+                    while len(meds) >= 4:
+                        meds.pop(next(iter(meds)))
                     meds[tuple(js)] = median_background(js, stars, float(st["star_mask_radius"]), _G["stack"])
                 done[key] = subtract_one(i, js, stars, st, _G["stack"], _G["bad"], _G["quads"], _G["fix"],
                                          k=k, med=meds.get(tuple(js)), region=_G.get("region"),
@@ -807,6 +863,11 @@ def run(stack_path: str, shape: Tuple[int, int, int], rows: List[Dict], stars: S
     nfr = np.array([int(rw.get("n_read") or rw.get("n") or 1) for rw in rows])
     bgs = [[choose_background(i, k, t_s, file_k, good, stars, st, nfr) if st["bg_mode"] != "spatial" else []
             for k in range(nk)] for i in range(n)]
+    share = float(st.get("bg_share_s") or 0) if st["bg_mode"] != "spatial" and st.get("bg_fit", "median") == "median" else 0.0
+    if share > 0:
+        for k in range(nk):
+            share_backgrounds(bgs, k, t_s, stars, share)
+        log(f"  background: coadds of a nod within {share:g} s share their background")
     for k in range(nk):
         nb = sum(1 for i in range(n) if good[i][k] and not bgs[i][k] and st["bg_mode"] != "spatial")
         sel = [bgs[i][k] for i in range(n) if bgs[i][k]]
@@ -820,7 +881,8 @@ def run(stack_path: str, shape: Tuple[int, int, int], rows: List[Dict], stars: S
             log(f"  background: {st['sides'][k]}: {sum(g[k] for g in good)} good images, {nb} without a background")
     anyg = [i for i in range(n) if any(good[i])]
     keep_full = {i: os.path.join(work, f"check_sub_{i:05d}.npy") for i in (anyg[:1] + anyg[len(anyg) // 2:len(anyg) // 2 + 1])}
-    blocks = [list(range(a, min(a + 8, n))) for a in range(0, n, 8)]
+    size = 40 if share > 0 and n >= 40 * int(st["workers"]) else 8
+    blocks = [list(range(a, min(a + size, n))) for a in range(0, n, size)]
     tasks = [([(i, list(why[i]), bgs[i]) for i in b], stars, {i: keep_full[i] for i in b if i in keep_full}) for b in blocks]
     diag: List[Dict] = [None] * n
     ctx = mp.get_context("spawn")
@@ -832,5 +894,5 @@ def run(stack_path: str, shape: Tuple[int, int, int], rows: List[Dict], stars: S
             for d in res:
                 diag[d["idx"]] = d
             if j % 10 == 0 or j == len(tasks):
-                log(f"  background: {min(j * 8, n)}/{n} coadds")
+                log(f"  background: {min(j * size, n)}/{n} coadds")
     return cut_paths, diag
