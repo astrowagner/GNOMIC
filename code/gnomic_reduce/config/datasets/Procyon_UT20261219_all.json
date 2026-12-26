@@ -17,7 +17,8 @@
   "pa_source": "auto",
   "split_nods": true,
   "radius": 440,
-  "prebin": 20
+  "prebin": 20,
+  "unstable_ratio": 2.5
  },
- "notes": "Procyon, night of UT 2026-12-19, every science file without the Q-AGPM: 1-1913, 07:31 to 12:29 UT, 11.86 ms exposure, 12 ms period, full frames, 100 to 500 frames each (1832 is a single frame and left out). The same setup and nod positions throughout, seen in 88 sampled files. LOW_CLIP (bit 1) alone counts as good: those pixels work on sky. Cuts of 440 px and nods A and B apart, for KLIP-TPE. 20 coadds per binned frame: about 118 s of clock time in files 1-1448, at most 0.9 deg of field rotation. Coordinates as in Procyon_UT20261219."
+ "notes": "Procyon, night of UT 2026-12-19, every science file without the Q-AGPM: 1-1913, 07:31 to 12:29 UT, 11.86 ms exposure, 12 ms period, full frames, 100 to 500 frames each (1832 is a single frame and left out). The same setup and nod positions throughout, seen in 88 sampled files. LOW_CLIP (bit 1) alone counts as good: those pixels work on sky. Cuts of 440 px and nods A and B apart, for KLIP-TPE. 20 coadds per binned frame: about 118 s of clock time in files 1-1448, at most 0.9 deg of field rotation. Detector areas whose signal varies by more than 2.5 times the typical rms at the PSF's scale are left out (unstable_ratio): in the first reduction, scratches and defect clusters made dark, star-sized spots 2 to 3 arcsec from the star. Coordinates as in Procyon_UT20261219."
 }

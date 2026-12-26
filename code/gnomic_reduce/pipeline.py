@@ -27,7 +27,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import numpy as np
 from astropy.io import fits
 
-from . import __version__, angles, background, coadd, inventory, products, stars
+from . import __version__, angles, background, coadd, inventory, products, stars, unstable
 from .layout import quadrant_map
 
 STAGES = ["inventory", "coadd", "stars", "angles", "background", "products"]
@@ -478,6 +478,11 @@ def run(st: Dict, resume: bool = False, stop_after: Optional[str] = None, redo_f
             for k in range(int(st["n_stars"]))]
     use = sorted(set(i for u in uses for i in u))
     pstate = _load(work, "products") or {}
+    hot = ""
+    if st.get("unstable_ratio"):
+        litp = os.path.join(work, "lit_field.npy")
+        hot = unstable.build(stack_path, shape, np.array([r["t_mid_s"] for r in rows]), found, why, cal["bad"],
+                             np.load(litp) if os.path.exists(litp) else None, st, work, log)
     for k, side in enumerate(st["sides"][:int(st["n_stars"])]):
         log(f"products: {side}: {len(uses[k])} coadds with a good image, background and angle")
         for cn, (label, ii) in enumerate(nod_groups(side, uses[k], [f[k][0] if len(f) > k else np.nan for f in found],
@@ -486,7 +491,9 @@ def run(st: Dict, resume: bool = False, stop_after: Optional[str] = None, redo_f
             if label in pstate:
                 continue
             pstate[label] = products.run_side(label, cut_paths[k], len(rows), ii, rows, st, out,
-                                              f"{st['dataset']}_{side}", log=log, cn=cn)
+                                              f"{st['dataset']}_{side}", log=log, cn=cn,
+                                              unstable=(hot, [d["cut0"][k] for d in diag],
+                                                        [f[k][:2] if len(f) > k else None for f in found]) if hot else None)
             _save(work, "products", pstate)
 
     # coadd table, summary, figure, MD5s

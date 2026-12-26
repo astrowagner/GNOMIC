@@ -15,7 +15,7 @@ import multiprocessing as mp
 import warnings
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from scipy import ndimage
@@ -23,6 +23,11 @@ from scipy import ndimage
 from reduce_nomic import binning, geometry, idl
 from reduce_nomic.idl import FixPix
 from reduce_nomic.pipeline import preclean_and_bin, write_cube_products
+
+from .unstable import mask_cuts
+
+KEEP_R = 60.0
+"""float : unstable areas are kept within this many pixels of the star, for the alignment and the PSF."""
 
 
 def measure_fwhm(img: np.ndarray, r_max: int = 60) -> Optional[float]:
@@ -168,6 +173,9 @@ def _chunk(args) -> Dict:
     mm = np.memmap(cut_path, np.float32, "r", shape=(n_all, 2 * r, 2 * r))
     cube = np.array(mm[np.asarray(rows_idx)], dtype=np.float32)
     del mm
+    if st.get("_unstable"):
+        path, cut0, xy = st["_unstable"]
+        cube = mask_cuts(cube, cut0, xy, np.load(path), KEEP_R)
     aligned, shifts = geometry.align_cube(cube, st, ref=ref)
     rng = np.random.default_rng([int(st["seed"]), c, 1])
     diag: Dict = {}
@@ -274,7 +282,7 @@ def split_chunks(use: Sequence[int], k: int) -> List[List[int]]:
 
 
 def run_side(side: str, cut_path: str, n_all: int, use: Sequence[int], rows: Sequence[Dict], st: Dict,
-             out_dir: str, prefix: str, log=print, cn: int = 1) -> Dict:
+             out_dir: str, prefix: str, log=print, cn: int = 1, unstable: Optional[Tuple] = None) -> Dict:
     """Make one aperture's products.
 
     Parameters
@@ -299,6 +307,9 @@ def run_side(side: str, cut_path: str, n_all: int, use: Sequence[int], rows: Seq
         Progress output.
     cn : int, default 1
         Cube number in the product names: 1, or with ``split_nods`` 1 for nod A and 2 for nod B.
+    unstable : tuple, optional
+        ``(path, cut0, xy)``: the map of unstable areas (``unstable.build``) and, per coadd of the run, the cut's origin
+        and the star's position; those areas become NaN, except within ``KEEP_R`` of the star.
 
     Returns
     -------
@@ -322,7 +333,8 @@ def run_side(side: str, cut_path: str, n_all: int, use: Sequence[int], rows: Seq
     k = int(st["chunk"])
     chunks = split_chunks(use, k)
     tasks = [(c, cut_path, n_all, ch, [rows[i]["angle"] for i in ch], [rows[i]["exptime_s"] for i in ch],
-              [rows[i]["n"] for i in ch], ref, dict(st, _t_mid=[rows[i]["t_mid_s"] for i in ch]), cn) for c, ch in enumerate(chunks)]
+              [rows[i]["n"] for i in ch], ref, dict(st, _t_mid=[rows[i]["t_mid_s"] for i in ch],
+                                                 _unstable=unstable and (unstable[0], [unstable[1][i] for i in ch], [unstable[2][i] for i in ch])), cn) for c, ch in enumerate(chunks)]
     ctx = mp.get_context("spawn")
     res: List[Dict] = []
     with ProcessPoolExecutor(max_workers=max(1, min(st["workers"], len(tasks))), mp_context=ctx) as ex:

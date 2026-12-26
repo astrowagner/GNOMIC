@@ -109,7 +109,12 @@ GNOMIC_DEFAULTS: Dict[str, Any] = {
     "split_nods": False,        # align, select and bin each nod position by itself: cube 1 is nod A (the larger X), cube 2 nod B
     "chunk": 200,               # coadds per chunk (each chunk is aligned and centered on its own median)
     "prebin": 10,               # coadds per binned frame (10 x 1.2 s = 12 s)
-    "bin_max_gap_s": 45.0,      # a binned frame holds no coadds on both sides of a longer pause, such as the other nod; None = may
+    "bin_max_gap_s": 45.0,      # a binned frame holds no coadds on both sides of a longer pause, such as the other nod; None = it may
+    "unstable_ratio": None,     # set detector areas to NaN whose background-subtracted signal varies, at the PSF's scale, by more
+                                # than this many times the typical rms (``unstable.build``); None = keep them
+    "unstable_grow": 6.0,       # ... grown by this many pixels
+    "unstable_pairs": 250,      # ... measured from this many pairs of opposite nods
+    "unstable_star_r": 130.0,   # ... not measured within this many pixels of a star
     "pre_corr_thresh_1": 0.90,  # pre-clean thresholds (reduce_nomic's are 0.99, 1.05 and 0.95)
     "pre_noise_thresh_1": 1.5,
     "pre_peak_thresh_1": 0.7,

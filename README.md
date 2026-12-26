@@ -110,6 +110,7 @@ reduce-gnomic EpsEri_UT20261219 --workers 24                                    
 - **Angles:** computed and header angles are corrected for precession from J2000 to the date (`pa_precess`), 0.1 to 0.8 deg for these stars and changing through the night.
 - **Background:** coadds of one nod within `bg_share_s` (12 s) share their background median.
 - **Binning:** a binned frame never holds coadds from both sides of a pause longer than `bin_max_gap_s` (45 s), such as the other nod.
+- **Unstable areas:** with `unstable_ratio` (2.5 for the complete Procyon sequence), detector areas whose background-subtracted signal varies by more than that many times the typical rms at the PSF's scale are set to NaN in the cuts (`code/gnomic_reduce/unstable.py`). `--resume --redo-from products --set unstable_ratio=2.5` adds it to a finished reduction.
 - **`--dry-run`:** lists the files and settings.
 
 The complete Procyon sequence, from the bad-pixel mask to KLIP-TPE:
