@@ -5,6 +5,7 @@ Usage
 -----
     python3 noise_vs_time.py find     [--workers 8]   # search the NOMIC archive for long runs without offsets
     python3 noise_vs_time.py measure  [--workers 8]   # read the samples, measure every curve, draw the figure
+    python3 noise_vs_time.py aquarius                 # measure only AQUARIUS again, from its samples
     python3 noise_vs_time.py plot                     # draw again from the tables
     python3 noise_vs_time.py all      [--workers 8]   # find, then measure
         Options: --out DIR, --config FILE.json
@@ -20,9 +21,14 @@ Method
 - **Pauses between files:** the RAFA data of UT 2026 Dec 19 hold about a fifth of the frames. Their excess over
   the photon and read noise of the frames read is measured, and the noise of all the frames that fit in T is added
   back in quadrature. Drift faster than the pauses is not averaged down, so these curves are upper limits.
-- **Ideal:** for GeoSnap, photon and read noise from the cold-test gains. For AQUARIUS, the measured noise between
-  neighboring frames over sqrt(N), because its gain is not measured here. AQUARIUS has excess low-frequency noise
-  that may already be in that value, so its ratios are lower limits.
+- **Ideal:** for GeoSnap, photon and read noise from the cold-test gains. For AQUARIUS, whose gain is not measured
+  here, the measured noise between frames two apart, over sqrt(N). Excess low-frequency noise may already be in that
+  value, so the AQUARIUS ratios are lower limits.
+- **Chopping:** NOMIC changed its chop position with every frame, also in the sky blocks, and no card says so. So
+  neighboring frames are never compared, and every AQUARIUS block holds an even number of frames, in which the two
+  positions balance. The curves are the noise without chop subtraction.
+- **Runs left out:** the cards do not show every move. A run is left out when more than ``aq_most_jumps`` of its
+  neighboring 1.1 s averages differ by over 1.6 times the median difference.
 - **AQUARIUS runs:** those of ``AQ_SKY`` (Merak in N', UT 2024 Apr 25 and 26), the 2021 test set, and the longest
   runs that ``find`` lists. A run ends where an offset changes by more than 0.3 or more than 5 s are missing.
 
@@ -69,6 +75,7 @@ CONFIG: Dict = {
     "aq_long_most": 10,
     "aq_long_least_s": 380.0,
     "aq_long_max_frames": 6600,
+    "aq_most_jumps": 5,
     "aq_npix": 8000,
     "aq_dark_adu": 3500.0,
     "aq_sat_adu": 28000.0,
@@ -373,8 +380,8 @@ def read_nomic(cfg: Dict, out: str, name: str, paths: Sequence[str], workers: in
         Output folder.
     name : str
         Name of the samples file.
-    paths : sequence of str
-        Files in order.
+    paths : sequence of str or callable
+        Files in order, or a function that lists them, called only when the samples are not there yet.
     workers : int
         Worker processes.
 
@@ -384,9 +391,10 @@ def read_nomic(cfg: Dict, out: str, name: str, paths: Sequence[str], workers: in
         ``v`` (shape (n, npix), ADU), ``t`` (mid-frame time, s), ``frames`` (per image, 1), ``dt`` (s), ``name``. Runs shorter
         than 60 s, dark ones and ones without enough pixels are left out.
     """
-    from astropy.io import fits
     p = os.path.join(out, f"samples_{name}.npz")
     if not os.path.exists(p):
+        from astropy.io import fits
+        paths = paths() if callable(paths) else paths
         size = 100
         part = [list(paths[k:k + size]) for k in range(0, len(paths), size)]
         keep: Dict[str, np.ndarray] = {}
@@ -637,7 +645,45 @@ def geosnap_runs(cfg: Dict, pix: Dict, keep: np.ndarray) -> Dict[str, List[Dict]
     return out
 
 
-def measure(cfg: Dict, out: str, workers: int) -> Tuple[Dict, Dict]:
+def chop_noise(v: np.ndarray, most: int = 400) -> float:
+    """Noise of one AQUARIUS frame from frames in the same chop position.
+
+    Parameters
+    ----------
+    v : ndarray, shape (n, npix)
+        Consecutive frames, ADU.
+    most : int, default 400
+        Pairs used, spread over the run.
+
+    Returns
+    -------
+    sigma : float
+        Quadratic mean of the robust scatter of frames two apart, over sqrt(2), ADU.
+    """
+    i = np.unique(np.linspace(0, len(v) - 3, most).astype(int))
+    return float(np.sqrt(np.mean([nvf.robust((v[k + 2] - v[k])[None])[0] ** 2 / 2 for k in i])))
+
+
+def jumps(v: np.ndarray) -> int:
+    """Count sudden changes of the background pattern of an AQUARIUS run.
+
+    Parameters
+    ----------
+    v : ndarray, shape (n, npix)
+        Consecutive frames, ADU.
+
+    Returns
+    -------
+    n_jumps : int
+        Neighboring averages of 10 frames whose difference scatters by more than 1.6 times the median difference.
+    """
+    m = len(v) // 10
+    b = v[:m * 10].reshape(m, 10, -1).mean(1)
+    d = nvf.robust(np.diff(b, axis=0))
+    return int((d > 1.6 * np.median(d)).sum())
+
+
+def measure(cfg: Dict, out: str, workers: int, geosnap: bool = True) -> Tuple[Dict, Dict]:
     """Measure every curve and write the tables.
 
     Parameters
@@ -648,6 +694,8 @@ def measure(cfg: Dict, out: str, workers: int) -> Tuple[Dict, Dict]:
         Output folder.
     workers : int
         Worker processes.
+    geosnap : bool, default True
+        Measure GeoSnap too; else its rows are taken from the tables of an earlier run.
 
     Returns
     -------
@@ -656,10 +704,6 @@ def measure(cfg: Dict, out: str, workers: int) -> Tuple[Dict, Dict]:
     info : dict
         Contents of ``summary.json``.
     """
-    model = {"gain": nvf.CONFIG["gain"], "read_noise": nvf.CONFIG["read_noise"]}
-    g = {**nvf.CONFIG, **cfg.get("geosnap_config", {})}
-    pix = dict(np.load(os.path.join(cfg["geosnap_samples"], "pixels.npz")))
-    keep = nvf.unclipped(g, pix["xy"])
     kinds: Dict[str, Dict] = {}
     used: List[Dict] = []
 
@@ -669,7 +713,7 @@ def measure(cfg: Dict, out: str, workers: int) -> Tuple[Dict, Dict]:
         for r in runs:
             one = ideal_of(r)
             span = r["t"][-1] - r["t"][0] + r["dt"]
-            c = time_curve(r, one, frame_s, grid(frame_s if r["frames"] == 1 else r["dt"], span / 2))
+            c = time_curve(r, one, frame_s, grid(2 * frame_s if kind.startswith("aq") else frame_s if r["frames"] == 1 else r["dt"], span / 2))
             if c:
                 cs.append((c, one))
                 own = combine([(c, one)], frame_s)
@@ -685,33 +729,57 @@ def measure(cfg: Dict, out: str, workers: int) -> Tuple[Dict, Dict]:
                 if v:
                     print(f"    {T:6.1f} s: {v[0]:6.2f} x ideal ({v[1]} pairs)", flush=True)
 
-    geo = lambda r: nvf.model_noise(r["level"], r["quad"], model)
-    G = geosnap_runs(cfg, pix, keep)
-    add("geo_single", "GeoSnap, Single Frames (Procyon)", G["single"], 0.012, geo)
-    add("geo_nod", "GeoSnap, One Nod (Merak, UT Dec 25)", G["nod"], 0.012, geo)
-    add("geo_stare", "GeoSnap, No Nods (Merak, UT Dec 25)", G["stare"], 0.012, geo)
-    sky = geo(G["nod"][0])
-    add("geo_dark", "GeoSnap, Dark, Relative to Merak's Ideal", G["dark"], 0.012, lambda r: sky)
-    if "geo_dark" in kinds:                       # no photon noise is in the darks, so nothing is taken out or put back (no pauses)
-        kinds["geo_dark"]["label"] = "GeoSnap, Dark (Over Merak's Ideal)"
-    pk = dict(xy=pix["xy"][keep], quad=pix["quad"][keep])
-    for name in cfg["gapped"]:
-        runs = read_gapped(cfg, out, name, pk)
-        add("geo_" + name.split("_")[0].lower(), f"GeoSnap, One Nod ({'Eps Eri' if name.startswith('Eps') else name.split('_')[0]}, UT Dec 19)", runs, 0.012,
-            lambda r: nvf.model_noise(r["v"].mean(0, dtype=np.float64), r["quad"], model))
-
-    aq = lambda r: float(np.sqrt(np.mean([nvf.robust((r["v"][i + 1] - r["v"][i])[None])[0] ** 2 / 2 for i in range(0, len(r["v"]) - 1, max(1, len(r["v"]) // 400))])))
+    if geosnap:
+        model = {"gain": nvf.CONFIG["gain"], "read_noise": nvf.CONFIG["read_noise"]}
+        g = {**nvf.CONFIG, **cfg.get("geosnap_config", {})}
+        pix = dict(np.load(os.path.join(cfg["geosnap_samples"], "pixels.npz")))
+        keep = nvf.unclipped(g, pix["xy"])
+        geo = lambda r: nvf.model_noise(r["level"], r["quad"], model)
+        G = geosnap_runs(cfg, pix, keep)
+        add("geo_single", "GeoSnap, Single Frames (Procyon)", G["single"], 0.012, geo)
+        add("geo_nod", "GeoSnap, One Nod (Merak, UT Dec 25)", G["nod"], 0.012, geo)
+        add("geo_stare", "GeoSnap, No Nods (Merak, UT Dec 25)", G["stare"], 0.012, geo)
+        sky = geo(G["nod"][0])
+        add("geo_dark", "GeoSnap, Dark, Relative to Merak's Ideal", G["dark"], 0.012, lambda r: sky)
+        if "geo_dark" in kinds:                       # no photon noise is in the darks, so nothing is taken out or put back (no pauses)
+            kinds["geo_dark"]["label"] = "GeoSnap, Dark (Over Merak's Ideal)"
+        pk = dict(xy=pix["xy"][keep], quad=pix["quad"][keep])
+        for name in cfg["gapped"]:
+            runs = read_gapped(cfg, out, name, pk)
+            add("geo_" + name.split("_")[0].lower(), f"GeoSnap, One Nod ({'Eps Eri' if name.startswith('Eps') else name.split('_')[0]}, UT Dec 19)", runs, 0.012,
+                lambda r: nvf.model_noise(r["v"].mean(0, dtype=np.float64), r["quad"], model))
+    else:
+        with open(os.path.join(out, "summary.json")) as fh:
+            before = json.load(fh)
+        with open(os.path.join(out, "noise_vs_time.csv"), newline="") as fh:
+            for q in csv.DictReader(fh):
+                if q["kind"].startswith("geo"):
+                    b = before[q["kind"]]
+                    kinds.setdefault(q["kind"], dict(label=b["label"], rows=[], runs=b["runs"], frame_s=b["frame_s"]))["rows"].append(
+                        {c: float(v) for c, v in q.items() if c != "kind"})
+        with open(os.path.join(out, "runs_measured.csv"), newline="") as fh:
+            used += [q for q in csv.DictReader(fh) if q["kind"].startswith("geo")]
+    aq = lambda r: chop_noise(r["v"])
     each: List[Dict] = []
     done = set()
 
     def folder(name: str) -> List[Dict]:
         """Runs of one NOMIC folder (relative to the archive)."""
         q = os.path.join(cfg["nomic"], name)
-        if not os.path.isdir(q):
-            print(f"{name}: not there", flush=True)
-            return []
         done.add(q)
-        return read_nomic(cfg, out, "aq_" + name.replace("/", "_"), [os.path.join(q, f) for f in sorted(os.listdir(q)) if f.endswith(".fits")], workers)
+        return steady(read_nomic(cfg, out, "aq_" + name.replace("/", "_"), lambda: [os.path.join(q, f) for f in sorted(os.listdir(q)) if f.endswith(".fits")],
+                                 workers))
+
+    def steady(runs: List[Dict]) -> List[Dict]:
+        """Drop the ``runs`` that move although their offsets are constant."""
+        keep_ = []
+        for r in runs:
+            n = jumps(r["v"])
+            if n > int(cfg["aq_most_jumps"]):
+                print(f"left out: {r['name']}: {n} jumps", flush=True)
+            else:
+                keep_.append(r)
+        return keep_
 
     sky_runs = [r for n in cfg["aq_sky"] for r in folder(n)]
     long_runs = []
@@ -720,9 +788,10 @@ def measure(cfg: Dict, out: str, workers: int) -> Tuple[Dict, Dict]:
         with open(p, newline="") as fh:
             L = [r for r in csv.DictReader(fh) if r["folder"] not in done]
         for r in L[:int(cfg["aq_long_most"])]:
-            fs = sorted(f for f in os.listdir(r["folder"]) if f.endswith(".fits") and r["first"] <= f <= r["last"])[:int(cfg["aq_long_max_frames"])]
             tag = os.path.relpath(r["folder"], cfg["nomic"]).replace("/", "_") + "_" + r["first"].split(".")[0].split("_")[-1]
-            long_runs += read_nomic(cfg, out, "aqlong_" + tag, [os.path.join(r["folder"], f) for f in fs], workers)
+            names = lambda r=r: [os.path.join(r["folder"], f) for f in sorted(os.listdir(r["folder"])) if f.endswith(".fits") and
+                                 r["first"] <= f <= r["last"]][:int(cfg["aq_long_max_frames"])]
+            long_runs += steady(read_nomic(cfg, out, "aqlong_" + tag, names, workers))
     else:
         print("nomic_runs.csv is missing: run 'find' for more long AQUARIUS runs", flush=True)
     if sky_runs:
@@ -843,7 +912,7 @@ def figure(out: str, curves: Dict, info: Dict, trace: Optional[str]) -> None:
             for i, e in enumerate(each):
                 ax.plot([r["seconds"] for r in e["rows"]], [r["ratio"] for r in e["rows"]], color=cm(0.9 * i / max(1, len(each) - 1)), lw=1,
                         ls=("-", "--", ":")[i % 3], label=e["name"].split(":")[0] + e["name"].split(" to ")[0][-12:-5])
-            ax.set(title="AQUARIUS, Run by Run", xscale="log", yscale="log", xlabel="Time Averaged [s]", ylabel="Noise / One-Frame Noise Scaled by 1/sqrt(N)")
+            ax.set(title="AQUARIUS, Run by Run", xscale="log", yscale="log", xlabel="Time Averaged [s]", ylabel="Noise / Ideal")
             ax.tick_params(which="both", top=True, right=True)
             fig.legend(loc="outside right upper", fontsize=5)
             fig.savefig(os.path.join(out, "aquarius_runs.png"), dpi=200)
@@ -864,7 +933,7 @@ def main(argv: Sequence[str]) -> int:
         0 when done.
     """
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("what", choices=("find", "measure", "plot", "all"))
+    ap.add_argument("what", choices=("find", "measure", "aquarius", "plot", "all"))
     ap.add_argument("--workers", type=int, default=8, help="worker processes, at most 24")
     ap.add_argument("--out", help="output folder")
     ap.add_argument("--config", help="JSON file whose entries replace those of CONFIG")
@@ -887,7 +956,7 @@ def main(argv: Sequence[str]) -> int:
             for r in csv.DictReader(fh):
                 curves[r["kind"]].append(r)
     else:
-        curves, info = measure(cfg, out, a.workers)
+        curves, info = measure(cfg, out, a.workers, geosnap=a.what != "aquarius")
     figure(out, curves, info, os.path.join(cfg["geosnap_samples"], "aquarius_trace.csv"))
     print(f"written to {out}")
     return 0

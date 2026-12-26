@@ -28,7 +28,7 @@ RNG = np.random.default_rng(11)
 
 
 def nomic(folder, n, level, sig, slope, star, nod_at=None, gap_at=None):
-    """Write NOMIC-like frames.
+    """Write NOMIC-like frames, with a pattern of 60 ADU in every second one (the chop).
 
     Parameters
     ----------
@@ -46,12 +46,14 @@ def nomic(folder, n, level, sig, slope, star, nod_at=None, gap_at=None):
         Frame at which the star and an offset move by 100 px and 2 arcsec; frame before which 30 s are missing.
     """
     os.makedirs(folder)
+    chop = np.random.default_rng(5).normal(0, 60, (512, 512)).astype(np.float32)
     yy, xx = np.mgrid[:512, :512]
     psf = [2000 * np.exp(-((xx - star[0] - o) ** 2 + (yy - star[1]) ** 2) / 50) for o in (0, 100)]
     for i in range(n):
         nod = int(nod_at is not None and i >= nod_at)
         t = i * FT + (30 if gap_at is not None and i >= gap_at else 0)
         im = level + slope * t + psf[nod] + RNG.standard_normal((512, 512), np.float32) * sig
+        im += (i % 2) * chop                   # the other chop position
         im[:, :60] = 3500                      # outside the field stop
         h = fits.Header()
         w = dt.datetime(2024, 4, 26, 4, 0, 0) + dt.timedelta(seconds=t)
@@ -113,6 +115,8 @@ def main(work):
     with open(f"{work}/config.json", "w") as fh:
         json.dump(cfg, fh)
     subprocess.run([sys.executable, os.path.join(HERE, "..", "noise_vs_time.py"), "all", "--config", f"{work}/config.json", "--workers", "2"], check=True)
+    subprocess.run([sys.executable, os.path.join(HERE, "..", "noise_vs_time.py"), "aquarius", "--config", f"{work}/config.json"], check=True,
+                   stdout=subprocess.DEVNULL)      # must give the same from the samples and tables
     C = {}
     with open(f"{work}/out/noise_vs_time.csv", newline="") as fh:
         for q in csv.DictReader(fh):
