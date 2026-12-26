@@ -6,6 +6,7 @@ Usage
     python3 noise_vs_time.py find     [--workers 8]   # search the NOMIC archive for long runs without offsets
     python3 noise_vs_time.py measure  [--workers 8]   # read the samples, measure every curve, draw the figure
     python3 noise_vs_time.py aquarius                 # measure only AQUARIUS again, from its samples
+    python3 noise_vs_time.py masked                   # GeoSnap without the pixels that drift most in the dark
     python3 noise_vs_time.py plot                     # draw again from the tables
     python3 noise_vs_time.py all      [--workers 8]   # find, then measure
         Options: --out DIR, --config FILE.json
@@ -40,6 +41,8 @@ samples_*.npz
     Pixel values per run.
 noise_vs_time.csv, runs_measured.csv, summary.json
     Curves (seconds, noise, percentiles, pairs, ratio to ideal); every run used; the main numbers.
+noise_vs_time_masked.csv
+    From ``masked``: Merak's nods and the darks for each percentage of pixels left out.
 noise_vs_time.png, noise_two_panels.png, aquarius_runs.png
     Noise over ideal against time; the same below the noise in DN against the number of frames; each AQUARIUS run
     by itself.
@@ -78,6 +81,8 @@ CONFIG: Dict = {
     "aq_long_max_frames": 6600,
     "aq_most_jumps": 5,
     "aq_npix": 8000,
+    "mask_percent": [0, 1, 5, 10, 20, 30],
+    "mask_drawn": 10,
     "aq_dark_adu": 3500.0,
     "aq_sat_adu": 28000.0,
     "gapped": ["EpsEri_UT20261219", "Procyon_UT20261219"],
@@ -519,7 +524,8 @@ def time_curve(run: Dict, one: float, frame_s: float, times: Sequence[float]) ->
     -------
     rows : list of dict
         Per block length: ``seconds``, ``sq`` (squared noise with every frame read, ADU^2, per pair), ``sq_std`` (the same from clipped
-        standard deviations), ``raw_sq`` (as measured) and ``pairs`` (pairs that do not overlap).
+        standard deviations), ``sq_all`` (from plain ones, outliers included), ``raw_sq`` (as measured) and ``pairs`` (pairs that do
+        not overlap).
     """
     v, t, dt_i = run["v"], run["t"], run["dt"]
     t0, t1 = t[0] - 0.5 * dt_i, t[-1] + 0.5 * dt_i
@@ -529,7 +535,7 @@ def time_curve(run: Dict, one: float, frame_s: float, times: Sequence[float]) ->
     for T in times:
         if t1 - t0 < 2 * T * (1 - 1e-6) or T < 0.999 * dt_i:
             continue
-        sq, ss, raw, n_ind = [], [], [], 0
+        sq, ss, sa, raw, n_ind = [], [], [], [], 0
         for ph in ((0.0, 0.25, 0.5, 0.75) if T > 3.9 * dt_i else (0.0,)):
             e = np.arange(t0 + ph * T, t1 + 1e-3 * dt_i, T)
             if len(e) < 3:
@@ -549,9 +555,10 @@ def time_curve(run: Dict, one: float, frame_s: float, times: Sequence[float]) ->
                 raw.append(float(s[0] ** 2 / 2))
                 sq.append(raw[-1] - white / 2 + back)
                 ss.append(float(c[0] ** 2 / 2) - white / 2 + back)
+                sa.append(float(np.var(d)) / 2 - white / 2 + back)
                 n_ind += ph == 0.0
         if sq:
-            rows.append(dict(seconds=float(T), sq=sq, sq_std=ss, raw_sq=raw, pairs=max(n_ind, 1)))
+            rows.append(dict(seconds=float(T), sq=sq, sq_std=ss, sq_all=sa, raw_sq=raw, pairs=max(n_ind, 1)))
     return rows
 
 
@@ -569,23 +576,25 @@ def combine(curves: Sequence[Tuple[List[Dict], float]], frame_s: float) -> List[
     -------
     rows : list of dict
         Per block length: ``seconds``, ``frames``, ``ratio`` (noise over ideal, quadratic mean over runs weighted by their pairs),
-        ``p16``, ``p84`` (over block pairs), ``ratio_std``, ``pairs`` and ``runs``.
+        ``p16``, ``p84`` (over block pairs), ``ratio_std`` (clipped), ``ratio_all`` (outliers included), ``pairs`` and ``runs``.
     """
     out = []
     for T in sorted({r["seconds"] for c, _ in curves for r in c}):
-        num, nus, wt, allq, runs = 0.0, 0.0, 0, [], 0
+        num, nus, nua, wt, allq, runs = 0.0, 0.0, 0.0, 0, [], 0
         for c, ideal in curves:
             for r in c:
                 if r["seconds"] == T:
                     f = 1 / (ideal ** 2 * frame_s / T)
                     num += r["pairs"] * np.mean(r["sq"]) * f
                     nus += r["pairs"] * np.mean(r["sq_std"]) * f
+                    nua += r["pairs"] * np.mean(r["sq_all"]) * f
                     wt += r["pairs"]
                     allq += [q * f for q in r["sq"]]
                     runs += 1
         lo, hi = np.percentile(allq, [16, 84])
         root = lambda q: float(np.sqrt(max(q, 0)))
-        out.append(dict(seconds=T, frames=T / frame_s, ratio=root(num / wt), p16=root(lo), p84=root(hi), ratio_std=root(nus / wt), pairs=wt, runs=runs))
+        out.append(dict(seconds=T, frames=T / frame_s, ratio=root(num / wt), p16=root(lo), p84=root(hi), ratio_std=root(nus / wt),
+                        ratio_all=root(nua / wt), pairs=wt, runs=runs))
     return out
 
 
@@ -609,7 +618,8 @@ def grid(dt_i: float, longest: float) -> List[float]:
     return [round(q * dt_i, 9) for q in sorted(k) if q >= 1]
 
 
-def geosnap_runs(cfg: Dict, pix: Dict, keep: np.ndarray) -> Dict[str, List[Dict]]:
+def geosnap_runs(cfg: Dict, pix: Dict, keep: np.ndarray,
+                 names: Sequence[str] = ("single", "nod", "stare", "dark")) -> Dict[str, List[Dict]]:
     """GeoSnap runs without pauses, from the samples of ``noise_vs_frames.py``.
 
     Parameters
@@ -620,6 +630,8 @@ def geosnap_runs(cfg: Dict, pix: Dict, keep: np.ndarray) -> Dict[str, List[Dict]
         Pixels.
     keep : ndarray of bool
         Pixels to use.
+    names : sequence of str, default all four
+        File sets to read.
 
     Returns
     -------
@@ -631,7 +643,7 @@ def geosnap_runs(cfg: Dict, pix: Dict, keep: np.ndarray) -> Dict[str, List[Dict]
     x, y = pix["xy"][keep].T
     quad = pix["quad"][keep]
     out: Dict[str, List[Dict]] = {}
-    for name in ("single", "nod", "stare", "dark"):
+    for name in names:
         z = dict(np.load(os.path.join(cfg["geosnap_samples"], f"samples_{name}.npz")))
         v = z["v"][:, keep]
         level = v.mean(0, dtype=np.float64) - fits.getdata(c["sets"][name]["dark"]).astype(float)[y, x]
@@ -809,7 +821,7 @@ def measure(cfg: Dict, out: str, workers: int, geosnap: bool = True) -> Tuple[Di
     info = {k: dict(label=q["label"], runs=q["runs"], frame_s=q["frame_s"],
                     over_ideal={str(T): value(q["rows"], T) for T in REPORT_S}) for k, q in kinds.items()}
     with open(os.path.join(out, "noise_vs_time.csv"), "w", newline="") as fh:
-        w = csv.DictWriter(fh, ["kind", "seconds", "frames", "ratio", "p16", "p84", "ratio_std", "pairs", "runs"])
+        w = csv.DictWriter(fh, ["kind", "seconds", "frames", "ratio", "p16", "p84", "ratio_std", "ratio_all", "pairs", "runs"])
         w.writeheader()
         for k, rows in curves.items():
             w.writerows([dict(kind=k, **r) for r in rows])
@@ -822,6 +834,96 @@ def measure(cfg: Dict, out: str, workers: int, geosnap: bool = True) -> Tuple[Di
     with open(os.path.join(out, "aquarius_runs.json"), "w") as fh:
         json.dump(each, fh)
     return curves, info
+
+
+def dark_scatter(runs: Sequence[Dict], seconds: float = 60.0) -> np.ndarray:
+    """Slow drift of each pixel in the dark.
+
+    Parameters
+    ----------
+    runs : sequence of dict
+        Dark runs of ``geosnap_runs``, all with the same pixels.
+    seconds : float, default 60
+        Block length, s.
+
+    Returns
+    -------
+    rms : ndarray, shape (npix,)
+        Quadratic mean of the differences of neighboring blocks over sqrt(2), without each quadrant's median, ADU.
+    """
+    total, m = 0.0, 0
+    for r in runs:
+        k = int(round(seconds / r["dt"]))
+        b = np.stack([r["v"][i * k:(i + 1) * k].mean(0, dtype=np.float64) for i in range(len(r["v"]) // k)])
+        d = np.diff(b, axis=0) / np.sqrt(2)
+        for q in np.unique(r["quad"]):
+            d[:, r["quad"] == q] -= np.median(d[:, r["quad"] == q], axis=1, keepdims=True)
+        total, m = total + (d ** 2).sum(0), m + len(d)
+    return np.sqrt(total / m)
+
+
+def masked(cfg: Dict, out: str) -> None:
+    """Measure GeoSnap's curves without the pixels that drift most in the dark.
+
+    Parameters
+    ----------
+    cfg : dict
+        ``geosnap_samples`` and ``mask_percent`` (percentages of pixels left out).
+    out : str
+        Output folder; ``noise_vs_time_masked.csv`` is written there.
+
+    Notes
+    -----
+    On sky, the pixels are chosen from all darks. The dark curve is measured in the two dark runs that did not choose
+    them, in turn, since a choice made and tested on the same data looks better than it is.
+    """
+    g = {**nvf.CONFIG, **cfg.get("geosnap_config", {})}
+    model = {"gain": nvf.CONFIG["gain"], "read_noise": nvf.CONFIG["read_noise"]}
+    pix = dict(np.load(os.path.join(cfg["geosnap_samples"], "pixels.npz")))
+    keep = nvf.unclipped(g, pix["xy"])
+    G = geosnap_runs(cfg, pix, keep, ("nod", "dark"))
+    y = pix["xy"][keep][:, 1]
+    side = {n: (y < g["split_y"]) == (n == "SX") for n in ("SX", "DX")}
+    halves = (G["dark"][:len(G["dark"]) // 2], G["dark"][len(G["dark"]) // 2:])
+    rows: List[Dict] = []
+
+    def cut(r: Dict, ok: np.ndarray) -> Dict:
+        """Run ``r`` with the pixels ``ok`` alone."""
+        return {**r, "v": r["v"][:, ok], "quad": r["quad"][ok], "level": r["level"][ok]}
+
+    def measure_kind(kind: str, pct: float, runs: Sequence[Dict], ideal: Optional[float] = None) -> None:
+        """Add the joint curve of ``runs`` to the table; ``ideal`` replaces each run's own noise of one frame, ADU."""
+        cs = []
+        for r in runs:
+            one = ideal or nvf.model_noise(r["level"], r["quad"], model)
+            c = time_curve(r, one, 0.012, grid(r["dt"], (r["t"][-1] - r["t"][0] + r["dt"]) / 2))
+            if c:
+                cs.append((c, one))
+        joint = combine(cs, 0.012)
+        rows.extend(dict(kind=kind, masked_percent=pct, **q) for q in joint)
+        for T in (2.4, 20.0, 60.0, 120.0, 180.0):
+            v = value(joint, T)
+            if v:
+                j = min(joint, key=lambda q: abs(np.log(q["seconds"] / T)))
+                print(f"{kind} {pct:5.1f}% masked {T:6.1f} s: {v[0]:.3f} x ideal, clipped {j['ratio_std']:.3f}, all {j['ratio_all']:.3f} ({v[1]} pairs)", flush=True)
+
+    drift = dark_scatter(G["dark"])
+    if side["SX"].sum() == side["DX"].sum():
+        raise SystemExit("both apertures have the same number of pixels: runs can't be told apart")
+    sky = nvf.model_noise(G["nod"][0]["level"], G["nod"][0]["quad"], model)
+    for pct in cfg["mask_percent"]:
+        ok = drift <= np.percentile(drift, 100 - pct)
+        measure_kind("geo_nod", pct, [cut(r, ok[side["SX" if r["v"].shape[1] == side["SX"].sum() else "DX"]]) for r in G["nod"]])
+        held = []
+        for a, b in (halves, halves[::-1]):
+            q = dark_scatter(a)
+            held += [cut(r, q <= np.percentile(q, 100 - pct)) for r in b]
+        measure_kind("geo_dark", pct, held, sky)
+    with open(os.path.join(out, "noise_vs_time_masked.csv"), "w", newline="") as fh:
+        w = csv.DictWriter(fh, list(rows[0]))
+        w.writeheader()
+        w.writerows(rows)
+    print(f"written to {out}")
 
 
 def value(rows: Sequence[Dict], T: float) -> Optional[Tuple[float, int]]:
@@ -921,7 +1023,7 @@ def figure(out: str, curves: Dict, info: Dict, trace: Optional[str]) -> None:
             plt.close(fig)
 
 
-def two_panels(out: str, samples: str, curves: Dict) -> None:
+def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10) -> None:
     """Draw noise in DN against frames averaged above noise over ideal against time averaged.
 
     Parameters
@@ -932,7 +1034,9 @@ def two_panels(out: str, samples: str, curves: Dict) -> None:
         Folder of ``noise_vs_frames.py``: ``summary.json`` gives the ideal noise of one GeoSnap frame on Merak, and
         ``aquarius_trace.csv`` and ``geosnap_expected_trace.csv``, where present, the curves of the original figure.
     curves : dict
-        From ``measure``.
+        From ``measure``, with ``geo_nod_masked`` (Merak without its worst pixels, from ``masked``) where that was measured.
+    mask_drawn : float, default 10
+        Percentage of pixels left out of ``geo_nod_masked``, for the legend.
 
     Notes
     -----
@@ -950,6 +1054,7 @@ def two_panels(out: str, samples: str, curves: Dict) -> None:
     looks = {
         "geo_single": ("GeoSnap, Single Frames (Procyon)", dict(color=blue, ls="none", marker="o", ms=2.6, zorder=5)),
         "geo_nod": ("GeoSnap, One Nod (Merak)", dict(color=blue, lw=2.2, zorder=6)),
+        "geo_nod_masked": (f"GeoSnap, One Nod (Merak), Worst {mask_drawn:g}% Masked", dict(color="#00A6D6", lw=1.6, ls=(0, (3, 1.2)), zorder=7)),
         "geo_epseri": ("GeoSnap, One Nod (Eps Eri)", dict(color="#1B9E77", lw=1.6, zorder=6)),
         "geo_procyon": ("GeoSnap, One Nod (Procyon)", dict(color="#7570B3", lw=1.6, zorder=6)),
         "geo_dark": ("GeoSnap, Dark", dict(color="#6B6B6B", lw=1.2, ls="-.", zorder=3)),
@@ -1019,7 +1124,7 @@ def main(argv: Sequence[str]) -> int:
         0 when done.
     """
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("what", choices=("find", "measure", "aquarius", "plot", "all"))
+    ap.add_argument("what", choices=("find", "measure", "aquarius", "masked", "plot", "all"))
     ap.add_argument("--workers", type=int, default=8, help="worker processes, at most 24")
     ap.add_argument("--out", help="output folder")
     ap.add_argument("--config", help="JSON file whose entries replace those of CONFIG")
@@ -1034,6 +1139,9 @@ def main(argv: Sequence[str]) -> int:
         find(cfg, out, a.workers)
         if a.what == "find":
             return 0
+    if a.what == "masked":
+        masked(cfg, out)
+        return 0
     if a.what == "plot":
         with open(os.path.join(out, "summary.json")) as fh:
             info = json.load(fh)
@@ -1045,7 +1153,12 @@ def main(argv: Sequence[str]) -> int:
         curves, info = measure(cfg, out, a.workers, geosnap=a.what != "aquarius")
     figure(out, curves, info, os.path.join(cfg["geosnap_samples"], "aquarius_trace.csv"))
     if curves.get("geo_single"):
-        two_panels(out, cfg["geosnap_samples"], curves)
+        p = os.path.join(out, "noise_vs_time_masked.csv")
+        if os.path.exists(p):
+            with open(p, newline="") as fh:
+                curves["geo_nod_masked"] = [r for r in csv.DictReader(fh) if r["kind"] == "geo_nod" and
+                                            float(r["masked_percent"]) == float(cfg["mask_drawn"])]
+        two_panels(out, cfg["geosnap_samples"], curves, cfg["mask_drawn"])
     print(f"written to {out}")
     return 0
 

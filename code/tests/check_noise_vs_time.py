@@ -148,6 +148,26 @@ def main(work):
     for k in ("geo_single", "geo_nod"):
         v = [q["ratio"] for q in C[k]]
         check(f"{k}: ratio {min(v):.3f} to {max(v):.3f}", 0.95 < min(v) and max(v) < 1.05)
+    # one pixel in twenty wanders in the darks and in the nods; leaving out a tenth must take them all away
+    wild = RNG.random(len(x)) < 0.05
+    for name in ("nod", "dark"):
+        f = f"{work}/geo/out/samples_{name}.npz"
+        os.chmod(f, 0o644)
+        z = dict(np.load(f))
+        walk = np.cumsum(RNG.normal(0, 0.8, (len(z["v"]), wild.sum())), axis=0)
+        z["v"][:, wild] += walk.astype(z["v"].dtype)
+        np.savez(f, **z)
+    with open(f"{work}/config2.json", "w") as fh:
+        json.dump({**cfg, "mask_percent": [0, 10]}, fh)
+    subprocess.run([sys.executable, os.path.join(HERE, "..", "noise_vs_time.py"), "masked", "--config", f"{work}/config2.json"], check=True,
+                   stdout=subprocess.DEVNULL)
+    M = {}
+    with open(f"{work}/out/noise_vs_time_masked.csv", newline="") as fh:
+        for q in csv.DictReader(fh):
+            if q["kind"] == "geo_nod":
+                M.setdefault(float(q["masked_percent"]), []).append(float(q["ratio_all"]))
+    check(f"masked: noise with outliers up to {max(M[0.0]):.2f} before, {min(M[10.0]):.3f} to {max(M[10.0]):.3f} after",
+          max(M[0.0]) > 1.2 and 0.95 < min(M[10.0]) and max(M[10.0]) < 1.05)
     return 0 if ok else 1
 
 
