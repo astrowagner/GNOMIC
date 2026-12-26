@@ -241,6 +241,38 @@ def small_holes_only():
         binning.replace_interior_nans = old
 
 
+def split_chunks(use: Sequence[int], k: int) -> List[List[int]]:
+    """Cut a list of coadds into chunks.
+
+    Parameters
+    ----------
+    use : sequence of int
+        Coadd indices, in time order.
+    k : int
+        Coadds per chunk (``chunk``).
+
+    Returns
+    -------
+    chunks : list of list of int
+        Consecutive pieces of ``use``, each coadd in exactly one. A last piece shorter than ``k // 4`` is joined to the
+        one before it.
+
+    Raises
+    ------
+    RuntimeError
+        When the pieces do not add up to ``use``.
+    """
+    # Before 2026-12-26 this was ``chunks[-2] += chunks.pop()``, which writes the joined chunk over the third-last one:
+    # with 3 or more chunks and a short last one, k coadds were lost and the last ones used twice.
+    chunks = [list(use[i:i + k]) for i in range(0, len(use), k)]
+    if len(chunks) > 1 and len(chunks[-1]) < k // 4:
+        tail = chunks.pop()
+        chunks[-1].extend(tail)
+    if [i for c in chunks for i in c] != list(use):
+        raise RuntimeError("split_chunks: the chunks do not add up to the coadds")
+    return chunks
+
+
 def run_side(side: str, cut_path: str, n_all: int, use: Sequence[int], rows: Sequence[Dict], st: Dict,
              out_dir: str, prefix: str, log=print, cn: int = 1) -> Dict:
     """Make one aperture's products.
@@ -288,9 +320,7 @@ def run_side(side: str, cut_path: str, n_all: int, use: Sequence[int], rows: Seq
     log(f"  {side}: FWHM measured {fwhm_m if fwhm_m is None else round(fwhm_m, 2)} px, used {fwhm:.2f} px")
     ref = reference(r, fwhm)
     k = int(st["chunk"])
-    chunks = [list(use[i:i + k]) for i in range(0, len(use), k)]
-    if len(chunks) > 1 and len(chunks[-1]) < k // 4:      # fold a short last chunk into the one before
-        chunks[-2] += chunks.pop()
+    chunks = split_chunks(use, k)
     tasks = [(c, cut_path, n_all, ch, [rows[i]["angle"] for i in ch], [rows[i]["exptime_s"] for i in ch],
               [rows[i]["n"] for i in ch], ref, dict(st, _t_mid=[rows[i]["t_mid_s"] for i in ch]), cn) for c, ch in enumerate(chunks)]
     ctx = mp.get_context("spawn")

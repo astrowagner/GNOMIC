@@ -315,6 +315,24 @@ def data_args(reduction: str, sides: Optional[Sequence[str]], pxscale: float, la
             + ["--pxscale", f"{pxscale:g}", "--lam", f"{lam:g}", "--diam", "8.4", "--fwhm-px", f"{np.median(fw):.2f}"])
 
 
+def repeated_coadds(red: str) -> List[str]:
+    """Find partitions whose binned frames hold a coadd more than once.
+
+    Parameters
+    ----------
+    red : str
+        Finished reduction folder.
+
+    Returns
+    -------
+    sides : list of str
+        Names of the partitions in ``summary.json`` whose ``kept_coadds`` repeat an index.
+    """
+    with open(os.path.join(red, "summary.json")) as fh:
+        sides = json.load(fh).get("sides") or {}
+    return [k for k, v in sides.items() if len(set(v.get("kept_coadds", []))) < len(v.get("kept_coadds", []))]
+
+
 def annuli(half: int, pxscale: float, filter_max: Optional[int] = None) -> List[float]:
     """Default annulus edges for a cut.
 
@@ -403,6 +421,11 @@ def main(argv: Sequence[str]) -> int:
         data = data_args(red, a.sides, a.pxscale, a.lam)
     except (FileNotFoundError, KeyError) as exc:
         print(f"{red}: not a finished reduce-gnomic folder ({exc})", file=sys.stderr)
+        return 2
+    twice = [] if a.resume else repeated_coadds(red)
+    if twice:
+        print(f"{red}: coadds are used twice in {', '.join(twice)} (a bug fixed on 2026-12-26); first run reduce-gnomic "
+              f"DATASET --resume --redo-from products", file=sys.stderr)
         return 2
     kind = "smoke_" if a.smoke else "run_"
     run_dir = os.path.join(red, "klip_tpe", f"{kind}{os.path.basename(red)}_{a.tag}")
