@@ -577,7 +577,7 @@ def figure(path: str, curves: Dict, info: Dict, minutes: float, comparison: Opti
 
     def times(name: str) -> str:
         """Noise over model at 1,700 frames, for the legend (``name`` a file set)."""
-        return f"{info[name]['noise_over_model'][str(ideal_at)]:.1f}x Ideal"
+        return f"{info[name]['noise_over_model'][str(ideal_at)]:.2f}x Ideal"
 
     first = get("single", "noise")[0] * scale
     nmax = max(2 * minutes * 60 / ft, get("dark", "frames")[-1])
