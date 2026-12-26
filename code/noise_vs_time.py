@@ -936,7 +936,9 @@ def two_panels(out: str, samples: str, curves: Dict) -> None:
 
     Notes
     -----
-    In the upper panel every curve is scaled to Merak's ideal noise of one GeoSnap frame, as in the original figure.
+    Every curve is in both panels. The expected GeoSnap curve is put at 12 ms per frame in the lower one; the frame time it
+    was calculated for is not known. In the upper panel every curve is scaled to Merak's ideal
+    noise of one GeoSnap frame, as in the original figure.
     Points with fewer than ``MIN_PAIRS`` pairs are not drawn.
     """
     from gnomic_reduce.figures import style
@@ -946,51 +948,49 @@ def two_panels(out: str, samples: str, curves: Dict) -> None:
     fig, (a, b) = plt.subplots(2, 1, figsize=(7.2, 9.0), constrained_layout=True)
     blue, ideal = "#1F5FC4", "#8B1A1A"
     looks = {
-        "geo_single": ("GeoSnap, Single Frames (Procyon)", dict(color=blue, ls="none", marker="o", ms=2.6, zorder=5), True),
-        "geo_nod": ("GeoSnap, One Nod (Merak)", dict(color=blue, lw=2.2, zorder=6), True),
-        "geo_epseri": ("GeoSnap, One Nod (Eps Eri)", dict(color="#1B9E77", lw=1.6, zorder=6), False),
-        "geo_procyon": ("GeoSnap, One Nod (Procyon)", dict(color="#7570B3", lw=1.6, zorder=6), False),
-        "geo_dark": ("GeoSnap, Dark", dict(color="#6B6B6B", lw=1.2, ls="-.", zorder=3), True),
-        "aq_sky": ("AQUARIUS (Merak)", dict(color="black", lw=2.2, zorder=6), True),
-        "aq_long": ("AQUARIUS (Six Other Runs)", dict(color="black", lw=1.4, ls="--", zorder=5), True),
+        "geo_single": ("GeoSnap, Single Frames (Procyon)", dict(color=blue, ls="none", marker="o", ms=2.6, zorder=5)),
+        "geo_nod": ("GeoSnap, One Nod (Merak)", dict(color=blue, lw=2.2, zorder=6)),
+        "geo_epseri": ("GeoSnap, One Nod (Eps Eri)", dict(color="#1B9E77", lw=1.6, zorder=6)),
+        "geo_procyon": ("GeoSnap, One Nod (Procyon)", dict(color="#7570B3", lw=1.6, zorder=6)),
+        "geo_dark": ("GeoSnap, Dark", dict(color="#6B6B6B", lw=1.2, ls="-.", zorder=3)),
+        "aq_sky": ("AQUARIUS (Merak)", dict(color="black", lw=2.2, zorder=6)),
+        "aq_long": ("AQUARIUS (Six Other Runs)", dict(color="black", lw=1.4, ls="--", zorder=5)),
+        "aq_2021": ("AQUARIUS (Test of 2021)", dict(color="black", lw=1.3, ls=":", zorder=5)),
     }
     n = np.array([1.0, 3e4])
     a.plot(n, ref / np.sqrt(n), color=ideal, lw=1.6, label="Poisson + Read Noise (Ideal)", zorder=4)
     b.axhline(1, color=ideal, lw=1.6, zorder=2)
     one = float(curves["geo_single"][0]["ratio"]) * ref
     a.plot(n, one / np.sqrt(n), color="#9B30C8", lw=1.1, ls=(0, (4, 3)), label="sqrt(N) Scaling of One Frame", zorder=5)
-    low = high = 1.0
-    for k, (label, look, left) in looks.items():
+    b.axhline(one / ref, color="#9B30C8", lw=1.1, ls=(0, (4, 3)), zorder=3)
+    high = 1.0
+    for k, (label, look) in looks.items():
         r = [q for q in curves.get(k, []) if float(q["pairs"]) >= MIN_PAIRS]
         if not r:
             continue
         t, f, v = (np.array([float(q[c]) for q in r]) for c in ("seconds", "frames", "ratio"))
         b.plot(t, v, label=label, **look)
-        if left:
-            a.plot(f, v * ref / np.sqrt(f), **look)
-            low = min(low, float((v * ref / np.sqrt(f)).min()))
+        a.plot(f, v * ref / np.sqrt(f), **look)
         high = max(high, float(v.max()))
     for name, label, look, frame_s in (("aquarius_trace.csv", "AQUARIUS, Original Figure", dict(color="#B8860B", lw=1.3), FRAME_AQ),
-                                       ("geosnap_expected_trace.csv", "GeoSnap Expected, Original Figure", dict(color="#E07B39", lw=1.5), None)):
+                                       ("geosnap_expected_trace.csv", "GeoSnap Expected, Original Figure", dict(color="#E07B39", lw=1.5), 0.012)):
         p = os.path.join(samples, name)
         if os.path.exists(p):
             c = np.genfromtxt(p, delimiter=",", names=True)
             a.plot(c["frames"], c["noise"] * ref / c["noise"][0], label=label, zorder=4, **look)
-            if frame_s:                                  # the frame time behind the expected curve is not known
-                v = c["noise"] / c["noise"][0] * np.sqrt(c["frames"])
-                b.plot(c["frames"] * frame_s, v, zorder=4, **look)
+            v = c["noise"] / c["noise"][0] * np.sqrt(c["frames"])
+            b.plot(c["frames"] * frame_s, v, zorder=4, **look)
     a.set(title="Total Noise Against Frames", xscale="log", yscale="log", xlim=(0.7, 4.5e4), ylim=(0.13, ref * 1.8),
           xlabel="Number of Frames Averaged", ylabel="Total Noise [DN]")
     for x, text in ((180 / FRAME_AQ, "3 min, AQUARIUS"), (180 / 0.012, "3 min, GeoSnap")):
         a.axvline(x, color="red", lw=1.5, zorder=2)
         a.text(x * 0.88, ref * 1.55, text, color="#C00000", rotation=90, ha="right", va="top", fontsize=7)
-    b.set(title="Noise Relative to Ideal Against Time", xscale="log", yscale="log", xlim=(0.008, 700), ylim=(0.8, high * 1.5),
+    b.set(title="Noise Relative to Ideal Against Time", xscale="log", xlim=(0.008, 700), ylim=(0, high * 1.08),
           xlabel="Time Averaged [s]", ylabel="Noise / Ideal")
     b.axvline(180, color="red", lw=1.5, zorder=2)
-    b.text(180 * 0.86, high * 1.35, "3 min", color="#C00000", rotation=90, ha="right", va="top", fontsize=7)
-    ticks = [q for q in (1, 2, 5, 10, 20) if q < high * 1.5]
-    b.set_yticks(ticks, [str(q) for q in ticks])
-    b.set_yticks([], minor=True)
+    b.text(180 * 0.86, high * 1.04, "3 min", color="#C00000", rotation=90, ha="right", va="top", fontsize=7)
+    b.set_yticks(range(0, int(high * 1.08) + 1, 2))
+    b.minorticks_on()
     b.set_xticks([0.01, 0.1, 1, 10, 100], ["0.01", "0.1", "1", "10", "100"])
     a.set_yticks([1, 10], ["1", "10"])
     a.set_xticks([1, 10, 100, 1000, 10000], ["1", "10", "100", "1k", "10k"])
