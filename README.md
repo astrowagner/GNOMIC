@@ -26,6 +26,7 @@ Data assessment and reduction code for GNOMIC, the upgraded LBTI/NOMIC 10 µm ca
 | `code/tests/check_noise_vs_frames.py` | Tests it on a synthetic night whose noise curves are known. |
 | `code/noise_vs_time.py` | Noise over ideal against the time averaged, for GeoSnap and AQUARIUS (NOMIC) measured in the same way; searches the NOMIC archive for long runs without offsets. |
 | `code/tests/check_noise_vs_time.py` | Tests it on synthetic NOMIC and GNOMIC data. |
+| `code/dark_drift.py` | Form of the slow drift of the darks: shared by rows, columns or the array, spectrum, steadiness, worst pixels. |
 | `code/run_merak_ut20261225.sh` | Runs the calibration, the reduction and the nodding check of Merak, UT 2026-12-25. |
 | `code/make_badpix_mask.py` | Master dark, noise map and bit-flag bad-pixel mask from a night's darks. |
 | `code/test_background_separation.py` | Tests how far away in time the background files should be. |
