@@ -41,7 +41,9 @@ from scipy import fft, ndimage
 from scipy.optimize import minimize
 
 SCALE = 0.01074                          # arcsec per px
-LYOT = [0.30, 0.95]                       # Lyot stop inner and outer diameters, pupil diameters (approximate)
+# Lyot stop inner and outer diameters, pupil diameters. Inferred, not from a drawing: the first ring of the star at
+# 6 lambda/D (2.74% of the core) gives a hole of 0.18, an upper limit since aberrations and the swing arm brighten it.
+LYOT = [0.15, 0.95]
 # N' band as Procyon's photons fill it: wavelength (um) and weight in 0.3 um steps from 10.15 um. Cold filter curve of
 # Defrere et al. (2016, ApJ 824, 66, Fig. 17; table in github.com/ddefrere/nodrs) times a 6550 K blackbody.
 BAND = ((10.326, 0.1302), (10.596, 0.1636), (10.897, 0.1484), (11.198, 0.1360),
