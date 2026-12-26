@@ -24,6 +24,8 @@ Data assessment and reduction code for GNOMIC, the upgraded LBTI/NOMIC 10 µm ca
 | `code/nod_strategy.py` | Measures from the images how well a nodding sequence and its coadds worked: time lost per nod, noise against nod time, cost of longer coadds. |
 | `code/noise_vs_frames.py` | Noise against the number of frames averaged, on sky and in the dark, against the photon and read noise expected; table and figure. |
 | `code/tests/check_noise_vs_frames.py` | Tests it on a synthetic night whose noise curves are known. |
+| `code/noise_vs_time.py` | Noise over ideal against the time averaged, for GeoSnap and AQUARIUS (NOMIC) measured in the same way; searches the NOMIC archive for long runs without offsets. |
+| `code/tests/check_noise_vs_time.py` | Tests it on synthetic NOMIC and GNOMIC data. |
 | `code/run_merak_ut20261225.sh` | Runs the calibration, the reduction and the nodding check of Merak, UT 2026-12-25. |
 | `code/make_badpix_mask.py` | Master dark, noise map and bit-flag bad-pixel mask from a night's darks. |
 | `code/test_background_separation.py` | Tests how far away in time the background files should be. |

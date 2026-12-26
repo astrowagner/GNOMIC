@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Check noise_vs_time.py on synthetic NOMIC and GNOMIC data whose noise curves are known.
+
+Usage
+-----
+    python3 tests/check_noise_vs_time.py WORK_DIR
+
+``WORK_DIR`` must not exist; about 2.5 GB are written there. Checks: runs end at a nod and at a gap; a star and a
+dark run are kept out; white noise stays at the ideal; a linear drift follows its prediction, also where the files
+have pauses; ``find`` lists the long run.
+"""
+import csv
+import datetime as dt
+import json
+import os
+import subprocess
+import sys
+
+import numpy as np
+from astropy.io import fits
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+import noise_vs_frames as nvf  # noqa: E402
+
+FT = 0.109838
+RNG = np.random.default_rng(11)
+
+
+def nomic(folder, n, level, sig, slope, star, nod_at=None, gap_at=None):
+    """Write NOMIC-like frames.
+
+    Parameters
+    ----------
+    folder : str
+        New folder.
+    n : int
+        Frames.
+    level, sig : float
+        Mean and noise of a frame, ADU.
+    slope : ndarray, shape (512, 512)
+        Drift rate of each pixel, ADU/s.
+    star : tuple of float
+        X, Y of a star of 2000 ADU.
+    nod_at, gap_at : int, optional
+        Frame at which the star and an offset move by 100 px and 2 arcsec; frame before which 30 s are missing.
+    """
+    os.makedirs(folder)
+    yy, xx = np.mgrid[:512, :512]
+    psf = [2000 * np.exp(-((xx - star[0] - o) ** 2 + (yy - star[1]) ** 2) / 50) for o in (0, 100)]
+    for i in range(n):
+        nod = int(nod_at is not None and i >= nod_at)
+        t = i * FT + (30 if gap_at is not None and i >= gap_at else 0)
+        im = level + slope * t + psf[nod] + RNG.standard_normal((512, 512), np.float32) * sig
+        im[:, :60] = 3500                      # outside the field stop
+        h = fits.Header()
+        w = dt.datetime(2024, 4, 26, 4, 0, 0) + dt.timedelta(seconds=t)
+        for k, v in (("DATE-OBS", w.date().isoformat()), ("TIME-OBS", w.time().isoformat(timespec="milliseconds")), ("OBJNAME", "test"),
+                     ("ACQTIME", FT), ("NCOADDS", 2), ("DETMODE", 0), ("LOFFSETX", f"{0.1 + 2 * nod:.15e}"), ("LOFFSETY", f"{0.2:.15e}"),
+                     ("ROFFSETX", f"{0.3:.15e}"), ("ROFFSETY", f"{0.4:.15e}")):
+            h[k] = v
+        fits.writeto(f"{folder}/n_240426_{i:06d}.fits", np.round(im).astype(np.int32)[None], h)
+
+
+def main(work):
+    """Make the data, run the scripts and compare.
+
+    Parameters
+    ----------
+    work : str
+        New folder.
+
+    Returns
+    -------
+    status : int
+        0 when every check passes, else 1.
+    """
+    os.makedirs(work)
+    slope = RNG.normal(0, 0.05, (512, 512)).astype(np.float32)
+    zero = np.zeros((512, 512), np.float32)
+    nomic(f"{work}/nomic/A/skys1", 900, 20000, 40, zero, (300, 200), gap_at=600)
+    nomic(f"{work}/nomic/A/raw", 1200, 20000, 40, slope, (250, 250), nod_at=900)
+    bad = np.zeros((512, 512), np.int16)
+    bad[::17, ::13] = 1
+    fits.writeto(f"{work}/nomic_bad.fits", bad)
+    # GeoSnap: the synthetic night of the other test gives the samples and the calibration
+    subprocess.run([sys.executable, os.path.join(HERE, "check_noise_vs_frames.py"), f"{work}/geo"], check=True, stdout=subprocess.DEVNULL)
+    with open(f"{work}/geo/config.json") as fh:
+        gc = json.load(fh)
+    # a reduction with pauses: 100-frame coadds every 6 s, two visits per aperture, a drift per pixel
+    red = f"{work}/red/Pauses_UT20261219"
+    os.makedirs(red + "/work")
+    pix = np.load(f"{work}/geo/out/pixels.npz")
+    x, y = pix["xy"].T
+    g = np.array([nvf.CONFIG["gain"][str(q)] for q in pix["quad"]])
+    r = np.array([nvf.CONFIG["read_noise"][str(q)] for q in pix["quad"]])
+    s = np.sqrt((6500 / g + (r / g) ** 2) / 100)
+    n = 140
+    m = np.memmap(red + "/work/coadds.f32", np.float32, "w+", shape=(n, 2048, 2048))
+    sl = RNG.normal(0, 0.02, len(x))
+    with open(red + "/coadds.csv", "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["idx", "num", "n", "t_mid_s", "stars", "why", "status"])
+        for i in range(n):
+            t = 6.0 * i
+            m[i][y, x] = 6500 + sl * t + RNG.standard_normal(len(x)) * s
+            sx = 200 if i < 70 else 1900
+            w.writerow([i, i + 1, 100, t, json.dumps([[sx, 100, 1, 1, 26], [sx, 1900, 1, 1, 26]]), '["ok", "ok"]', '["ok", "ok"]'])
+    m.flush()
+    cfg = dict(nomic=f"{work}/nomic", reduction=f"{work}/red", geosnap_samples=f"{work}/geo/out", out=f"{work}/out", nomic_badpix=f"{work}/nomic_bad.fits",
+               aq_sky=["A/skys1"], aq_2021=[], aq_long_least_s=80.0, gapped=["Pauses_UT20261219"],
+               geosnap_config={k: gc[k] for k in ("badpix", "nods", "split_y", "sets")})
+    with open(f"{work}/config.json", "w") as fh:
+        json.dump(cfg, fh)
+    subprocess.run([sys.executable, os.path.join(HERE, "..", "noise_vs_time.py"), "all", "--config", f"{work}/config.json", "--workers", "2"], check=True)
+    C = {}
+    with open(f"{work}/out/noise_vs_time.csv", newline="") as fh:
+        for q in csv.DictReader(fh):
+            C.setdefault(q["kind"], []).append({k: float(v) for k, v in q.items() if k != "kind"})
+    with open(f"{work}/out/nomic_runs.csv", newline="") as fh:
+        found = list(csv.DictReader(fh))
+    with open(f"{work}/out/runs_measured.csv", newline="") as fh:
+        used = list(csv.DictReader(fh))
+    ok = True
+
+    def check(text, good):
+        """Print a check's result and remember a failure; ``text`` names it, ``good`` is its outcome."""
+        nonlocal ok
+        ok &= bool(good)
+        print(("PASS " if good else "FAIL ") + text)
+
+    check(f"find: {[(q['frames'], os.path.basename(q['folder'])) for q in found]}", len(found) == 1 and 800 <= int(found[0]["frames"]) <= 900)
+    n_sky = sorted(int(q["images"]) for q in used if q["kind"] == "aq_sky")
+    check(f"gap: runs of {n_sky} frames (the 300 after it last under 60 s and are left out)", n_sky == [600])
+    v = [q["ratio"] for q in C["aq_sky"]]
+    check(f"AQUARIUS white noise with a star: ratio {min(v):.3f} to {max(v):.3f}", 0.95 < min(v) and max(v) < 1.05)
+    e = [q["ratio"] / np.sqrt(1 + (0.05 * q["seconds"]) ** 2 / 2 / (40 ** 2 * FT / q["seconds"])) for q in C["aq_long"]]
+    check(f"AQUARIUS drift: over prediction {min(e):.3f} to {max(e):.3f}, largest ratio {max(q['ratio'] for q in C['aq_long']):.1f}", 0.95 < min(e) and max(e) < 1.05)
+    one = nvf.model_noise(np.full(len(x), 6500.0), pix["quad"], nvf.CONFIG)
+    q = [q for q in C["geo_pauses"] if q["seconds"] >= 12]
+    e = [r["ratio"] / np.sqrt(1 + (0.02 * r["seconds"]) ** 2 / 2 / (one ** 2 * 0.012 / r["seconds"])) for r in q]
+    check(f"GeoSnap with pauses, 12 to {q[-1]['seconds']:.0f} s: over prediction {min(e):.3f} to {max(e):.3f}, largest ratio {max(r['ratio'] for r in q):.1f}",
+          0.9 < min(e) and max(e) < 1.1)
+    for k in ("geo_single", "geo_nod"):
+        v = [q["ratio"] for q in C[k]]
+        check(f"{k}: ratio {min(v):.3f} to {max(v):.3f}", 0.95 < min(v) and max(v) < 1.05)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2 or os.path.exists(sys.argv[1]):
+        sys.exit("usage: check_noise_vs_time.py WORK_DIR (a folder that does not exist yet)")
+    sys.exit(main(os.path.abspath(sys.argv[1])))
