@@ -4,7 +4,7 @@
 Usage
 -----
     python3 noise_vs_frames.py [--out DIR] [--workers 12] [--config FILE.json] [--comparison FILE.csv]
-                               [--require-minutes 3] [--plot-only]
+                               [--expected FILE.csv] [--require-minutes 3] [--plot-only]
 
 Raw data are only read. The samples of each file set are kept in ``--out``, so a stopped run continues
 and a finished one is only plotted again.
@@ -547,7 +547,8 @@ def measure(cfg: Dict, out: str, workers: int) -> Tuple[Dict, Dict]:
     return curves, info
 
 
-def figure(path: str, curves: Dict, info: Dict, minutes: float, comparison: Optional[str]) -> None:
+def figure(path: str, curves: Dict, info: Dict, minutes: float, comparison: Optional[str],
+           expected: Optional[str] = None) -> None:
     """Draw noise against frames averaged.
 
     Parameters
@@ -561,6 +562,8 @@ def figure(path: str, curves: Dict, info: Dict, minutes: float, comparison: Opti
     comparison : str, optional
         CSV of another detector's curve with columns ``frames`` and ``noise``, for example AQUARIUS. It is
         scaled to the same single-frame noise.
+    expected : str, optional
+        CSV of the noise expected of GeoSnap with 1/f noise, with the same columns and scaling.
 
     Notes
     -----
@@ -585,10 +588,12 @@ def figure(path: str, curves: Dict, info: Dict, minutes: float, comparison: Opti
     blue, light = "#1F5FC4", "#5B9BD5"
     ax.plot(n, ref / np.sqrt(n), color="#8B1A1A", lw=1.8, label="Poisson + Read Noise Model (Ideal)", zorder=3)
     ax.plot(n, first / np.sqrt(n), color="#9B30C8", lw=1.3, ls=(0, (4, 3)), label="sqrt(N) Scaling of One Frame", zorder=4)
-    if comparison:
-        c = np.genfromtxt(comparison, delimiter=",", names=True, comments="#")
-        q = np.exp(np.interp(np.log(ideal_at), np.log(c["frames"]), np.log(c["noise"]))) * np.sqrt(ideal_at) / c["noise"][0]
-        ax.plot(c["frames"], c["noise"] * ref / c["noise"][0], color="black", lw=1.6, label=f"AQUARIUS, Scaled to One Frame ({q:.1f}x Ideal)", zorder=3)
+    for path_csv, text, look in ((comparison, "AQUARIUS, Scaled to One Frame", dict(color="black", lw=1.6)),
+                                 (expected, "GeoSnap Expected, with 1/f Noise", dict(color="#1B9E77", lw=1.8))):
+        if path_csv:
+            c = np.genfromtxt(path_csv, delimiter=",", names=True, comments="#")
+            q = np.exp(np.interp(np.log(ideal_at), np.log(c["frames"]), np.log(c["noise"]))) * np.sqrt(ideal_at) / c["noise"][0]
+            ax.plot(c["frames"], c["noise"] * ref / c["noise"][0], label=f"{text} ({q:.1f}x Ideal)", zorder=4, **look)
     ax.plot(get("single", "frames"), get("single", "noise") * scale, color=blue, ls="none", marker="o", ms=3,
             label="GeoSnap, Single Frames (Procyon, Scaled)", zorder=5)
     ax.fill_between(get("nod", "frames"), get("nod", "p16"), get("nod", "p84"), color=blue, alpha=0.18, lw=0, zorder=1)
@@ -630,6 +635,7 @@ def main(argv: Sequence[str]) -> int:
     ap.add_argument("--workers", type=int, default=12, help="worker processes, at most 24")
     ap.add_argument("--config", help="JSON file whose entries replace those of CONFIG")
     ap.add_argument("--comparison", help="CSV with columns frames, noise of another detector")
+    ap.add_argument("--expected", help="CSV with columns frames, noise expected of GeoSnap")
     ap.add_argument("--require-minutes", type=float, default=3.0, help="stability requirement drawn in the figure")
     ap.add_argument("--plot-only", action="store_true", help="draw again from noise_vs_frames.csv and summary.json")
     a = ap.parse_args(argv)
@@ -638,9 +644,10 @@ def main(argv: Sequence[str]) -> int:
         with open(a.config) as fh:
             cfg.update(json.load(fh))
     out = a.out or cfg["out"]
-    comparison = a.comparison
-    if comparison is None and os.path.exists(os.path.join(out, "aquarius_trace.csv")):
-        comparison = os.path.join(out, "aquarius_trace.csv")
+    extra = []
+    for given, name in ((a.comparison, "aquarius_trace.csv"), (a.expected, "geosnap_expected_trace.csv")):
+        found = os.path.join(out, name)
+        extra.append(given or (found if os.path.exists(found) else None))
     if a.plot_only:
         with open(os.path.join(out, "summary.json")) as fh:
             info = json.load(fh)
@@ -651,7 +658,7 @@ def main(argv: Sequence[str]) -> int:
     else:
         os.makedirs(out, exist_ok=True)
         curves, info = measure(cfg, out, a.workers)
-    figure(os.path.join(out, "noise_vs_frames.png"), curves, info, a.require_minutes, comparison)
+    figure(os.path.join(out, "noise_vs_frames.png"), curves, info, a.require_minutes, *extra)
     print(f"written to {out}")
     return 0
 
