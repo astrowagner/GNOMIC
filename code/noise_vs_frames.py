@@ -13,6 +13,8 @@ Method
 ------
 - **Pixels:** the same good, lit pixels for every file set, away from the star's nod positions and from
   the crossed field stops between the apertures.
+- **Clipped pixels:** pixels that read zero in the dark (LOW_CLIP in a mask) work on sky, but show no noise
+  in darks. They are left out of every curve when the curves are measured.
 - **Noise:** each run without gaps is cut into consecutive blocks of N frames. The noise at N is the
   scatter over the pixels of one block's mean minus the next one's, divided by sqrt(2). Block pairs are
   combined in quadrature. It is what remains after an ideal background subtraction from the neighboring
@@ -62,6 +64,7 @@ CONFIG: Dict = {
     "badpix": [ROOT + "/reduction/calib_UT20261225/gnomic_badpix_UT20261225.fits",
                ROOT + "/reduction/calib_UT20261219/gnomic_badpix_UT20261219.fits"],
     "badpix_bits": 65534,
+    "clip_bit": 1,
     "stars": [[730, 587], [1272, 617], [740, 1151], [1280, 1179],
               [1237, 578], [801, 580], [1256, 1170], [819, 1172]],
     "star_r": 150,
@@ -79,7 +82,7 @@ CONFIG: Dict = {
                   "files": [431, 561], "join": True,
                   "dark": ROOT + "/reduction/calib_UT20261225/gnomic_master_dark_UT20261225.fits"},
         "sky": {"label": "Off Source, No Nods", "pattern": "Merak_UT20261225/raw/GNOMIC_UT20261225_{:05d}.fits",
-                "files": [374, 401], "join": True,
+                "files": [375, 401], "join": True,   # the telescope was still slewing to zenith in 374
                 "dark": ROOT + "/reduction/calib_UT20261225/gnomic_master_dark_UT20261225.fits"},
         "nod": {"label": "Merak, Within One Nod Position", "pattern": "Merak_UT20261225/raw/GNOMIC_UT20261225_{:05d}.fits",
                 "files": [562, 1928], "join": True, "by_nod": True,
@@ -89,6 +92,8 @@ CONFIG: Dict = {
                  "dark": ROOT + "/reduction/calib_UT20261225/gnomic_master_dark_UT20261225.fits"},
     },
 }
+#: Fewest block pairs of a point in the figure.
+MIN_PAIRS = 3
 REPORT_N = (1, 50, 200, 1000, 1700, 5000, 15000)
 
 
@@ -335,6 +340,28 @@ def choose_pixels(cfg: Dict) -> Dict[str, np.ndarray]:
     return dict(xy=np.stack([x, y], 1), quad=quadrant_map()[y, x])
 
 
+def unclipped(cfg: Dict, xy: np.ndarray) -> np.ndarray:
+    """Tell which pixels do not read zero in the dark.
+
+    Parameters
+    ----------
+    cfg : dict
+        ``badpix`` (masks) and ``clip_bit`` (LOW_CLIP).
+    xy : ndarray of int, shape (npix, 2)
+        Detector X, Y.
+
+    Returns
+    -------
+    ok : ndarray of bool, shape (npix,)
+        True where no mask has the bit.
+    """
+    from astropy.io import fits
+    ok = np.ones(len(xy), bool)
+    for m in cfg["badpix"]:
+        ok &= (fits.getdata(m)[xy[:, 1], xy[:, 0]].astype(np.uint32) & int(cfg["clip_bit"])) == 0
+    return ok
+
+
 def extract(cfg: Dict, name: str, pix: Dict, out: str, workers: int) -> str:
     """Read one file set's samples, or find them already read.
 
@@ -473,12 +500,21 @@ def measure(cfg: Dict, out: str, workers: int) -> Tuple[Dict, Dict]:
         p = choose_pixels(cfg)
         np.savez(pf, **p)
     pix = dict(np.load(pf))
-    x, y = pix["xy"].T
+    keep = unclipped(cfg, pix["xy"])
+    print(f"pixels: {keep.sum()} of {keep.size} used; the others are clipped at zero in the dark", flush=True)
+    x, y = pix["xy"][keep].T
+    quad = pix["quad"][keep]
     curves, info = {}, {}
     for name, s in cfg["sets"].items():
         z = dict(np.load(extract(cfg, name, pix, out, workers)))
+        wanted = {os.path.basename(q) for q in file_list(cfg, s)}
+        use = np.array([str(q) in wanted for q in z["names"]])       # samples may hold more files than now asked for
+        if use.sum() != len(wanted):
+            raise SystemExit(f"{name}: samples_{name}.npz lacks files that are now asked for; move it away to read them")
+        img = use[z["file_index"]]
+        z.update(v=z["v"][img][:, keep], t=z["t"][img], file_index=z["file_index"][img], names=z["names"][use])
         level = z["v"].mean(0, dtype=np.float64) - fits.getdata(s["dark"]).astype(np.float64)[y, x]
-        one = model_noise(level, pix["quad"], cfg)
+        one = model_noise(level, quad, cfg)
         runs = split_runs(z, s, cfg, y)
         if not runs:
             raise SystemExit(f"{name}: no run without gaps")
@@ -489,7 +525,7 @@ def measure(cfg: Dict, out: str, workers: int) -> Tuple[Dict, Dict]:
             r.update(set=name, seconds=r["frames"] * ft, model=m, ratio=r["noise"] / m)
         curves[name] = rows
         info[name] = dict(label=s["label"], files=[str(z["names"][0]), str(z["names"][-1])], n_files=len(z["names"]),
-                          images=len(z["t"]), coadd=int(z["coadd"]), frame_s=ft, exptime_s=float(z["exptime"]),
+                          images=len(z["t"]), pixels=int(keep.sum()), pixels_clipped=int((~keep).sum()), coadd=int(z["coadd"]), frame_s=ft, exptime_s=float(z["exptime"]),
                           lost_frames=int(z["lost"]), runs=len(runs), longest_run_frames=max(len(r) for r in runs) * int(z["coadd"]),
                           median_level_adu=float(np.median(level)), model_single_frame_adu=one,
                           noise_over_model={str(n): at(rows, n, "ratio") for n in REPORT_N},
@@ -525,6 +561,10 @@ def figure(path: str, curves: Dict, info: Dict, minutes: float, comparison: Opti
     comparison : str, optional
         CSV of another detector's curve with columns ``frames`` and ``noise``, for example AQUARIUS. It is
         scaled to the same single-frame noise.
+
+    Notes
+    -----
+    Points with fewer than ``MIN_PAIRS`` block pairs are in the table but not drawn.
     """
     from gnomic_reduce.figures import style
     plt = style()
@@ -532,26 +572,33 @@ def figure(path: str, curves: Dict, info: Dict, minutes: float, comparison: Opti
     ref = info["stare"]["model_single_frame_adu"]
     ft = info["stare"]["frame_s"]
     scale = ref / info["single"]["model_single_frame_adu"]
-    get = lambda n, k: np.array([r[k] for r in curves[n]], float)
+    get = lambda n, k: np.array([r[k] for r in curves[n] if float(r["pairs"]) >= MIN_PAIRS], float)
+    ideal_at = 1700
+
+    def times(name: str) -> str:
+        """Noise over model at 1,700 frames, for the legend (``name`` a file set)."""
+        return f"{info[name]['noise_over_model'][str(ideal_at)]:.1f}x Ideal"
+
     first = get("single", "noise")[0] * scale
     nmax = max(2 * minutes * 60 / ft, get("dark", "frames")[-1])
     n = np.array([1.0, nmax])
-    ax.plot(n, ref / np.sqrt(n), color="#8B1A1A", lw=1.8, label="Poisson + Read Noise Model", zorder=3)
+    blue, light = "#1F5FC4", "#5B9BD5"
+    ax.plot(n, ref / np.sqrt(n), color="#8B1A1A", lw=1.8, label="Poisson + Read Noise Model (Ideal)", zorder=3)
     ax.plot(n, first / np.sqrt(n), color="#9B30C8", lw=1.3, ls=(0, (4, 3)), label="sqrt(N) Scaling of One Frame", zorder=4)
     if comparison:
         c = np.genfromtxt(comparison, delimiter=",", names=True, comments="#")
-        ax.plot(c["frames"], c["noise"] * ref / c["noise"][0], color="black", lw=1.6, label="AQUARIUS (Scaled to One Frame)", zorder=3)
-    blue = "#1F5FC4"
-    ax.plot(get("single", "frames"), get("single", "noise") * scale, color=blue, lw=1.4, ls=":", marker="o", ms=2.8,
+        q = np.exp(np.interp(np.log(ideal_at), np.log(c["frames"]), np.log(c["noise"]))) * np.sqrt(ideal_at) / c["noise"][0]
+        ax.plot(c["frames"], c["noise"] * ref / c["noise"][0], color="black", lw=1.6, label=f"AQUARIUS, Scaled to One Frame ({q:.1f}x Ideal)", zorder=3)
+    ax.plot(get("single", "frames"), get("single", "noise") * scale, color=blue, ls="none", marker="o", ms=3,
             label="GeoSnap, Single Frames (Procyon, Scaled)", zorder=5)
-    ax.plot(get("stare", "frames"), get("stare", "noise"), color=blue, lw=2.2, label="GeoSnap, No Nods (Merak)", zorder=6)
-    ax.fill_between(get("nod", "frames"), get("nod", "p16"), get("nod", "p84"), color=blue, alpha=0.18, lw=0,
-                    label="GeoSnap, Within One Nod (Merak, 68% of Pairs)", zorder=1)
-    ax.plot(get("sky", "frames"), get("sky", "noise"), color=blue, lw=1.2, ls="--", label="GeoSnap, Off Source", zorder=5)
+    ax.fill_between(get("nod", "frames"), get("nod", "p16"), get("nod", "p84"), color=blue, alpha=0.18, lw=0, zorder=1)
+    ax.plot(get("nod", "frames"), get("nod", "noise"), color=blue, lw=2.2, label=f"GeoSnap, Within One Nod (Merak, {times('nod')})", zorder=6)
+    ax.plot(get("stare", "frames"), get("stare", "noise"), color=blue, lw=1.3, ls="--", label=f"GeoSnap, No Nods (Merak, {times('stare')})", zorder=5)
+    ax.plot(get("sky", "frames"), get("sky", "noise"), color=light, lw=1.2, ls=":", label=f"GeoSnap, No Nods (Off Source, {times('sky')})", zorder=5)
     ax.plot(get("dark", "frames"), get("dark", "noise"), color="#6B6B6B", lw=1.3, ls="-.", label="GeoSnap, Dark (Detector Only)", zorder=2)
     need = minutes * 60 / ft
     ax.axvline(need, color="red", lw=1.8, zorder=2)
-    ax.set(xscale="log", yscale="log", xlim=(0.7, nmax * 1.4), xlabel="Number of Frames Averaged", ylabel="Total Noise [DN]")
+    ax.set(title="GeoSnap Noise on Sky Against Frames Averaged", xscale="log", yscale="log", xlim=(0.7, nmax * 1.4), xlabel="Number of Frames Averaged", ylabel="Total Noise [DN]")
     lo = 0.7 * min(ref / np.sqrt(nmax), min(get(k, "noise").min() for k in curves))
     ax.set_ylim(lo, ref * 1.7)
     ax.text(need * 0.88, ref * 1.35, f"Stability Requirement:\n{minutes:g} Minutes, or {need:,.0f} Frames", color="#C00000", ha="right", va="top", fontsize=8)
@@ -560,7 +607,7 @@ def figure(path: str, curves: Dict, info: Dict, minutes: float, comparison: Opti
     top.set_xlabel("GeoSnap Time Averaged [s]")
     for s in ax.spines.values():
         s.set_visible(True)
-    ax.legend(loc="lower left", fontsize=7)
+    ax.legend(loc="lower left", fontsize=7, title=f"\"x Ideal\" at {ideal_at:,} Frames", title_fontsize=7, alignment="left")
     fig.savefig(path, dpi=300)
     plt.close(fig)
 

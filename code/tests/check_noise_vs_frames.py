@@ -9,7 +9,7 @@ Usage
 
 The synthetic sets hold photon and read noise at the assumed gains. "stare" also has a linear drift with
 its own rate in each pixel, "sky" a gap of 30 s, and "nod" a fixed pattern of 17 ADU that changes with
-each aperture's nod. Checks: white sets agree with the model within 5%; the drift set agrees with the
+each aperture's nod. 17% of the pixels are clipped at zero in the dark. Checks: white sets agree with the model within 5%; the drift set agrees with the
 model and drift in quadrature within 5%; the gap splits the run; no nod pattern enters.
 """
 import csv
@@ -77,7 +77,8 @@ def main(work):
     side = {"SX": yy < 885, "DX": yy >= 885}
     dark = np.full((2048, 2048), 340, np.float32)
     fits.writeto(f"{work}/dark.fits", dark)
-    fits.writeto(f"{work}/bad.fits", np.zeros((2048, 2048), np.int16))
+    clip = np.random.default_rng(8).random((2048, 2048)) < 0.17       # LOW_CLIP: works on sky, reads 0 in the dark
+    fits.writeto(f"{work}/bad.fits", clip.astype(np.int16))
     slope = rng.normal(0, RATE, (NY, NX))
     pat = rng.normal(0, 17, (NY, NX))
     nods, sets = [], {}
@@ -88,6 +89,8 @@ def main(work):
             t = i * imgs * 0.012 * coadd + (60 * i if name == "single" else 0) + (30 if name == "sky" and i >= 12 else 0)
             tm = t + (np.arange(imgs) + 0.5) * 0.012 * coadd
             c = 340 + level + rng.normal(size=(imgs, NY, NX)) * s
+            if name == "dark":
+                c[:, clip[Y0:Y0 + NY, X0:X0 + NX]] = 0
             if name == "stare":
                 c += slope * tm[:, None, None]
             if name == "nod":                 # SX changes every 80 s, DX 10 s later
@@ -105,7 +108,7 @@ def main(work):
         json.dump(dict(data=work, out=f"{work}/out", npix=20000, badpix=[f"{work}/bad.fits"], stars=[], exclude_y=[0, 0], edge=5, split_y=885,
                        nods=f"{work}/nods.csv", sets=sets), fh)
     with open(f"{work}/other.csv", "w") as fh:
-        fh.write("frames,noise\n" + "\n".join(f"{n},{18.7 * np.sqrt(1 / n + 0.02)}" for n in (1, 10, 100, 1000)))
+        fh.write("frames,noise\n" + "\n".join(f"{n},{18.7 * np.sqrt(1 / n + 0.02)}" for n in (1, 10, 100, 1000, 2000)))
     subprocess.run([sys.executable, os.path.join(HERE, "..", "noise_vs_frames.py"), "--config", f"{work}/config.json", "--workers", "2",
                     "--comparison", f"{work}/other.csv"], check=True)
     rows = {}
