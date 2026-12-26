@@ -40,8 +40,9 @@ samples_*.npz
     Pixel values per run.
 noise_vs_time.csv, runs_measured.csv, summary.json
     Curves (seconds, noise, percentiles, pairs, ratio to ideal); every run used; the main numbers.
-noise_vs_time.png, aquarius_runs.png
-    The figure; each AQUARIUS run by itself.
+noise_vs_time.png, noise_two_panels.png, aquarius_runs.png
+    Noise over ideal against time; the same below the noise in DN against the number of frames; each AQUARIUS run
+    by itself.
 """
 from __future__ import annotations
 
@@ -920,6 +921,90 @@ def figure(out: str, curves: Dict, info: Dict, trace: Optional[str]) -> None:
             plt.close(fig)
 
 
+def two_panels(out: str, samples: str, curves: Dict) -> None:
+    """Draw noise in DN against frames averaged above noise over ideal against time averaged.
+
+    Parameters
+    ----------
+    out : str
+        Output folder; ``noise_two_panels.png`` is replaced if there.
+    samples : str
+        Folder of ``noise_vs_frames.py``: ``summary.json`` gives the ideal noise of one GeoSnap frame on Merak, and
+        ``aquarius_trace.csv`` and ``geosnap_expected_trace.csv``, where present, the curves of the original figure.
+    curves : dict
+        From ``measure``.
+
+    Notes
+    -----
+    In the upper panel every curve is scaled to Merak's ideal noise of one GeoSnap frame, as in the original figure.
+    Points with fewer than ``MIN_PAIRS`` pairs are not drawn.
+    """
+    from gnomic_reduce.figures import style
+    plt = style()
+    with open(os.path.join(samples, "summary.json")) as fh:
+        ref = json.load(fh)["nod"]["model_single_frame_adu"]
+    fig, (a, b) = plt.subplots(2, 1, figsize=(7.2, 9.0), constrained_layout=True)
+    blue, ideal = "#1F5FC4", "#8B1A1A"
+    looks = {
+        "geo_single": ("GeoSnap, Single Frames (Procyon)", dict(color=blue, ls="none", marker="o", ms=2.6, zorder=5), True),
+        "geo_nod": ("GeoSnap, One Nod (Merak)", dict(color=blue, lw=2.2, zorder=6), True),
+        "geo_epseri": ("GeoSnap, One Nod (Eps Eri)", dict(color="#1B9E77", lw=1.6, zorder=6), False),
+        "geo_procyon": ("GeoSnap, One Nod (Procyon)", dict(color="#7570B3", lw=1.6, zorder=6), False),
+        "geo_dark": ("GeoSnap, Dark", dict(color="#6B6B6B", lw=1.2, ls="-.", zorder=3), True),
+        "aq_sky": ("AQUARIUS (Merak)", dict(color="black", lw=2.2, zorder=6), True),
+        "aq_long": ("AQUARIUS (Six Other Runs)", dict(color="black", lw=1.4, ls="--", zorder=5), True),
+    }
+    n = np.array([1.0, 3e4])
+    a.plot(n, ref / np.sqrt(n), color=ideal, lw=1.6, label="Poisson + Read Noise (Ideal)", zorder=4)
+    b.axhline(1, color=ideal, lw=1.6, zorder=2)
+    one = float(curves["geo_single"][0]["ratio"]) * ref
+    a.plot(n, one / np.sqrt(n), color="#9B30C8", lw=1.1, ls=(0, (4, 3)), label="sqrt(N) Scaling of One Frame", zorder=5)
+    low = high = 1.0
+    for k, (label, look, left) in looks.items():
+        r = [q for q in curves.get(k, []) if float(q["pairs"]) >= MIN_PAIRS]
+        if not r:
+            continue
+        t, f, v = (np.array([float(q[c]) for q in r]) for c in ("seconds", "frames", "ratio"))
+        b.plot(t, v, label=label, **look)
+        if left:
+            a.plot(f, v * ref / np.sqrt(f), **look)
+            low = min(low, float((v * ref / np.sqrt(f)).min()))
+        high = max(high, float(v.max()))
+    for name, label, look, frame_s in (("aquarius_trace.csv", "AQUARIUS, Original Figure", dict(color="#B8860B", lw=1.3), FRAME_AQ),
+                                       ("geosnap_expected_trace.csv", "GeoSnap Expected, Original Figure", dict(color="#E07B39", lw=1.5), None)):
+        p = os.path.join(samples, name)
+        if os.path.exists(p):
+            c = np.genfromtxt(p, delimiter=",", names=True)
+            a.plot(c["frames"], c["noise"] * ref / c["noise"][0], label=label, zorder=4, **look)
+            if frame_s:                                  # the frame time behind the expected curve is not known
+                v = c["noise"] / c["noise"][0] * np.sqrt(c["frames"])
+                b.plot(c["frames"] * frame_s, v, zorder=4, **look)
+    a.set(title="Total Noise Against Frames", xscale="log", yscale="log", xlim=(0.7, 4.5e4), ylim=(0.13, ref * 1.8),
+          xlabel="Number of Frames Averaged", ylabel="Total Noise [DN]")
+    for x, text in ((180 / FRAME_AQ, "3 min, AQUARIUS"), (180 / 0.012, "3 min, GeoSnap")):
+        a.axvline(x, color="red", lw=1.5, zorder=2)
+        a.text(x * 0.88, ref * 1.55, text, color="#C00000", rotation=90, ha="right", va="top", fontsize=7)
+    b.set(title="Noise Relative to Ideal Against Time", xscale="log", yscale="log", xlim=(0.008, 700), ylim=(0.8, high * 1.5),
+          xlabel="Time Averaged [s]", ylabel="Noise / Ideal")
+    b.axvline(180, color="red", lw=1.5, zorder=2)
+    b.text(180 * 0.86, high * 1.35, "3 min", color="#C00000", rotation=90, ha="right", va="top", fontsize=7)
+    ticks = [q for q in (1, 2, 5, 10, 20) if q < high * 1.5]
+    b.set_yticks(ticks, [str(q) for q in ticks])
+    b.set_yticks([], minor=True)
+    b.set_xticks([0.01, 0.1, 1, 10, 100], ["0.01", "0.1", "1", "10", "100"])
+    a.set_yticks([1, 10], ["1", "10"])
+    a.set_xticks([1, 10, 100, 1000, 10000], ["1", "10", "100", "1k", "10k"])
+    for ax, letter in ((a, "a"), (b, "b")):
+        ax.tick_params(which="both", top=True, right=True)
+        for sp in ax.spines.values():
+            sp.set_visible(True)
+        ax.text(-0.075, 1.02, letter, transform=ax.transAxes, fontsize=11, fontweight="bold", va="bottom")
+    h, t = [sum(q, []) for q in zip(*(ax.get_legend_handles_labels() for ax in (a, b)))]
+    fig.legend(h, t, loc="outside lower center", ncols=3, fontsize=7)
+    fig.savefig(os.path.join(out, "noise_two_panels.png"), dpi=300)
+    plt.close(fig)
+
+
 def main(argv: Sequence[str]) -> int:
     """Run the search, the measurement or the plot.
 
@@ -959,6 +1044,8 @@ def main(argv: Sequence[str]) -> int:
     else:
         curves, info = measure(cfg, out, a.workers, geosnap=a.what != "aquarius")
     figure(out, curves, info, os.path.join(cfg["geosnap_samples"], "aquarius_trace.csv"))
+    if curves.get("geo_single"):
+        two_panels(out, cfg["geosnap_samples"], curves)
     print(f"written to {out}")
     return 0
 
