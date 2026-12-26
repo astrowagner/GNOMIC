@@ -22,6 +22,8 @@ Data assessment and reduction code for GNOMIC, the upgraded LBTI/NOMIC 10 µm ca
 | `code/add_night_log.py` | Adds the file table of `sort_night.py` to the night's observing log and puts the log in the night's data folders. Shows the text only, unless given `--write`. |
 | `code/test_add_night_log.py` | Tests it on a synthetic night, or on copies of a real log and table. |
 | `code/nod_strategy.py` | Measures from the images how well a nodding sequence and its coadds worked: time lost per nod, noise against nod time, cost of longer coadds. |
+| `code/noise_vs_frames.py` | Noise against the number of frames averaged, on sky and in the dark, against the photon and read noise expected; table and figure. |
+| `code/tests/check_noise_vs_frames.py` | Tests it on a synthetic night whose noise curves are known. |
 | `code/run_merak_ut20261225.sh` | Runs the calibration, the reduction and the nodding check of Merak, UT 2026-12-25. |
 | `code/make_badpix_mask.py` | Master dark, noise map and bit-flag bad-pixel mask from a night's darks. |
 | `code/test_background_separation.py` | Tests how far away in time the background files should be. |
