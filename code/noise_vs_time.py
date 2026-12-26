@@ -844,13 +844,14 @@ def dark_scatter(runs: Sequence[Dict], seconds: float = 60.0) -> np.ndarray:
     runs : sequence of dict
         Dark runs of ``geosnap_runs``, all with the same pixels.
     seconds : float, default 60
-        Block length, s.
+        Block length, s; half the shortest run where that is less.
 
     Returns
     -------
     rms : ndarray, shape (npix,)
         Quadratic mean of the differences of neighboring blocks over sqrt(2), without each quadrant's median, ADU.
     """
+    seconds = min([seconds] + [len(r["v"]) // 2 * r["dt"] for r in runs])
     total, m = 0.0, 0
     for r in runs:
         k = int(round(seconds / r["dt"]))
@@ -884,6 +885,9 @@ def masked(cfg: Dict, out: str) -> None:
     G = geosnap_runs(cfg, pix, keep, ("nod", "dark"))
     y = pix["xy"][keep][:, 1]
     side = {n: (y < g["split_y"]) == (n == "SX") for n in ("SX", "DX")}
+    if len(G["dark"]) == 1:                           # cut a single run in the middle
+        r, m = G["dark"][0], len(G["dark"][0]["v"]) // 2
+        G["dark"] = [{**r, "v": r["v"][q], "t": r["t"][q]} for q in (slice(0, m), slice(m, None))]
     halves = (G["dark"][:len(G["dark"]) // 2], G["dark"][len(G["dark"]) // 2:])
     rows: List[Dict] = []
 
