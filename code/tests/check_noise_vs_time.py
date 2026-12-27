@@ -168,6 +168,16 @@ def main(work):
                 M.setdefault(float(q["masked_percent"]), []).append(float(q["ratio_all"]))
     check(f"masked: noise with outliers up to {max(M[0.0]):.2f} before, {min(M[10.0]):.3f} to {max(M[10.0]):.3f} after",
           max(M[0.0]) > 1.2 and 0.95 < min(M[10.0]) and max(M[10.0]) < 1.05)
+    # low gain, from samples: 200 ms frames averaged in pairs, white noise of 5.5 ADU per frame and a drift of 0.01 ADU/s per pixel
+    lx = pix["xy"][nvf.unclipped({"badpix": gc["badpix"], "clip_bit": 1}, pix["xy"])]
+    v = 8000 + RNG.standard_normal((1500, len(lx))) * 5.5 / np.sqrt(2) + np.arange(1500)[:, None] * 0.4 * RNG.normal(0, 0.01, len(lx))
+    np.savez(f"{work}/out/samples_low_00001.npz", v=v.astype(np.float32), t=(np.arange(1500) + 0.5) * 0.4, dt=0.4, coadd=2, quad=np.ones(len(lx), int), lost=0)
+    with open(f"{work}/config3.json", "w") as fh:
+        json.dump({**cfg, "lowgain": {"low": {"label": "", "files": [[1, 2]]}}, "lowgain_stars": []}, fh)
+    subprocess.run([sys.executable, os.path.join(HERE, "..", "noise_vs_time.py"), "lowgain", "--config", f"{work}/config3.json"], check=True, stdout=subprocess.DEVNULL)
+    with open(f"{work}/out/noise_vs_time_lowgain.csv", newline="") as fh:
+        e = [float(q["ratio"]) / np.sqrt(1 + (0.01 * float(q["seconds"])) ** 2 / 2 / (5.5 ** 2 * 0.2 / float(q["seconds"]))) for q in csv.DictReader(fh)]
+    check(f"low gain: over prediction {min(e):.3f} to {max(e):.3f}", 0.95 < min(e) and max(e) < 1.05)
     return 0 if ok else 1
 
 

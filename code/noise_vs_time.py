@@ -7,6 +7,7 @@ Usage
     python3 noise_vs_time.py measure  [--workers 8]   # read the samples, measure every curve, draw the figure
     python3 noise_vs_time.py aquarius                 # measure only AQUARIUS again, from its samples
     python3 noise_vs_time.py masked                   # GeoSnap without the pixels that drift most in the dark
+    python3 noise_vs_time.py lowgain  [--workers 8]   # GeoSnap in low gain, UT 2026 Dec 27
     python3 noise_vs_time.py plot                     # draw again from the tables
     python3 noise_vs_time.py all      [--workers 8]   # find, then measure
         Options: --out DIR, --config FILE.json
@@ -25,6 +26,9 @@ Method
 - **Ideal:** for GeoSnap, photon and read noise from the cold-test gains. For AQUARIUS, whose gain is not measured
   here, the measured noise between frames two apart, over sqrt(N). Excess low-frequency noise may already be in that
   value, so the AQUARIUS ratios are lower limits.
+- **Low gain:** the pixels are those of the high-gain curves, less the surroundings of the star's positions of that night.
+  The ideal is the measured noise of neighboring images (0.4 or 0.5 s apart), because the gain was not measured
+  independently and the darks are clipped. As for AQUARIUS, the ratios are lower limits.
 - **Chopping:** NOMIC changed its chop position with every frame, also in the sky blocks, and no card says so. So
   neighboring frames are never compared, and every AQUARIUS block holds an even number of frames, in which the two
   positions balance. The curves are the noise without chop subtraction.
@@ -43,6 +47,8 @@ noise_vs_time.csv, runs_measured.csv, summary.json
     Curves (seconds, noise, percentiles, pairs, ratio to ideal); every run used; the main numbers.
 noise_vs_time_masked.csv
     From ``masked``: Merak's nods and the darks for each percentage of pixels left out.
+noise_vs_time_lowgain.csv, lowgain_runs.csv
+    From ``lowgain``: the curves in low gain, as in noise_vs_time.csv, and each run used.
 noise_vs_time.png, noise_two_panels.png, aquarius_runs.png
     Noise over ideal against time; the same below the noise in DN against the number of frames; each AQUARIUS run
     by itself.
@@ -83,6 +89,14 @@ CONFIG: Dict = {
     "aq_npix": 8000,
     "mask_percent": [0, 1, 5, 10, 20, 30],
     "mask_drawn": 10,
+    "lowgain_data": nvf.ROOT + "/data/UT20261227/raw/GNOMIC_UT20261227_{:05d}.fits",
+    "lowgain_stars": [[764, 577], [740, 577], [1308, 609], [764, 1121], [740, 1121], [1308, 1153], [588, 673], [588, 1105]],
+    "lowgain_trim_s": 2.0,
+    "lowgain": {
+        "low_200": {"label": "GeoSnap Low Gain, One Nod (HIP 25287, 200 ms)",
+                    "files": [[328, 526], [537, 591], [602, 636], [647, 682], [692, 727], [737, 771], [781, 820]]},
+        "low_100": {"label": "GeoSnap Low Gain, One Nod (HIP 25287, 100 ms)", "files": [[106, 148], [154, 259], [266, 322]]},
+    },
     "aq_dark_adu": 3500.0,
     "aq_sat_adu": 28000.0,
     "gapped": ["EpsEri_UT20261219", "Procyon_UT20261219"],
@@ -930,6 +944,113 @@ def masked(cfg: Dict, out: str) -> None:
     print(f"written to {out}")
 
 
+def read_lowgain(cfg: Dict, out: str, name: str, workers: int) -> List[Dict]:
+    """Samples of the low-gain runs of one frame time.
+
+    Parameters
+    ----------
+    cfg : dict
+        ``lowgain``, ``lowgain_data``, ``lowgain_stars``, ``lowgain_trim_s``, ``geosnap_samples`` and ``geosnap_config``.
+    out : str
+        Output folder; ``samples_<name>_<first file>.npz`` are kept there and read again.
+    name : str
+        Key of ``lowgain``.
+    workers : int
+        Worker processes.
+
+    Returns
+    -------
+    runs : list of dict
+        Runs at one pointing with both loops closed: ``v`` (shape (n, npix), ADU), ``t`` (mid-times, s), ``frames`` (per image),
+        ``dt`` (time per image, s), ``frame_s`` (frame period, s), ``quad`` and ``name``.
+    """
+    g = {**nvf.CONFIG, **cfg.get("geosnap_config", {})}
+    pix = dict(np.load(os.path.join(cfg["geosnap_samples"], "pixels.npz")))
+    ok = nvf.unclipped(g, pix["xy"])
+    for x, y in cfg["lowgain_stars"]:
+        ok &= np.hypot(pix["xy"][:, 0] - x, pix["xy"][:, 1] - y) > g["star_r"]
+    runs = []
+    for a, b in cfg["lowgain"][name]["files"]:
+        p = os.path.join(out, f"samples_{name}_{a:05d}.npz")
+        if not os.path.exists(p):
+            from gnomic_reduce.inventory import parse_time
+            with ProcessPoolExecutor(max_workers=max(1, min(workers, 24)), mp_context=mp.get_context("spawn")) as ex:
+                parts = list(ex.map(nvf.read_file, [(cfg["lowgain_data"].format(i), pix["xy"][ok]) for i in range(a, b + 1)]))
+            kinds = {(r["coadd"], round(r["dt"], 6)) for r in parts}
+            if len(kinds) > 1:
+                raise SystemExit(f"{name}, files {a}-{b}: different coadds or timing: {sorted(kinds)}")
+            t0 = parse_time(parts[0]["t0"])
+            t = np.concatenate([(parse_time(r["t0"]) - t0).total_seconds() + (np.arange(len(r["v"])) + 0.5) * r["dt"] for r in parts])
+            with open(p + ".part", "wb") as fh:
+                np.savez(fh, v=np.concatenate([r["v"] for r in parts]), t=t, dt=parts[0]["dt"], coadd=parts[0]["coadd"], quad=pix["quad"][ok],
+                         lost=sum(r["lost"] for r in parts))
+            os.replace(p + ".part", p)
+            print(f"{name}: read files {a}-{b}", flush=True)
+        z = dict(np.load(p))
+        i = (z["t"] >= z["t"][0] + cfg["lowgain_trim_s"]) & (z["t"] <= z["t"][-1] - cfg["lowgain_trim_s"])
+        runs.append(dict(v=z["v"][i], t=z["t"][i], frames=int(z["coadd"]), dt=float(z["dt"]), frame_s=float(z["dt"]) / int(z["coadd"]),
+                         quad=z["quad"], name=f"{name} files {a}-{b}"))
+    return runs
+
+
+def neighbor_noise(r: Dict) -> float:
+    """Noise of one frame from the differences of neighboring images.
+
+    Parameters
+    ----------
+    r : dict
+        Run: ``v`` (shape (n, npix), ADU) and ``frames`` (averaged in each image).
+
+    Returns
+    -------
+    sigma : float
+        Quadratic mean of the robust scatter of the differences over sqrt(2), times the root of ``frames``, ADU.
+    """
+    s = np.concatenate([nvf.robust(np.diff(r["v"][k:k + 51], axis=0)) for k in range(0, len(r["v"]) - 1, 50)])
+    return float(np.sqrt(np.mean(s ** 2) / 2 * r["frames"]))
+
+
+def lowgain(cfg: Dict, out: str, workers: int) -> None:
+    """Measure the noise of GeoSnap in low gain against time.
+
+    Parameters
+    ----------
+    cfg : dict
+        As for ``read_lowgain``.
+    out : str
+        Output folder; ``noise_vs_time_lowgain.csv`` and ``lowgain_runs.csv`` are written there.
+    workers : int
+        Worker processes.
+    """
+    rows, used = [], []
+    for name, q in cfg["lowgain"].items():
+        cs = []
+        for r in read_lowgain(cfg, out, name, workers):
+            one, span = neighbor_noise(r), r["t"][-1] - r["t"][0] + r["dt"]
+            c = time_curve(r, one, r["frame_s"], grid(r["dt"], span / 2))
+            if not c:
+                continue
+            cs.append((c, one))
+            own = combine([(c, one)], r["frame_s"])
+            used.append(dict(kind=name, run=r["name"], images=len(r["t"]), seconds=round(span, 1), pixels=r["v"].shape[1], level_adu=round(float(np.median(r["v"])), 1),
+                             one_frame_adu=round(one, 3), jumps=jumps(r["v"]),
+                             **{f"ratio_{T:g}s": round(v[0], 3) if (v := value(own, T)) else "" for T in (20.0, 60.0, 120.0, 180.0)}))
+            print(used[-1], flush=True)
+        joint = combine(cs, r["frame_s"])
+        rows += [dict(kind=name, **c) for c in joint]
+        for T in (2.0, 10.0, 20.0, 60.0, 120.0, 180.0):
+            v = value(joint, T)
+            if v:
+                j = min(joint, key=lambda c: abs(np.log(c["seconds"] / T)))
+                print(f"{name} {T:6.1f} s: {v[0]:.3f} x ideal, clipped {j['ratio_std']:.3f}, all {j['ratio_all']:.3f} ({v[1]} pairs)", flush=True)
+    for f, table in (("noise_vs_time_lowgain.csv", rows), ("lowgain_runs.csv", used)):
+        with open(os.path.join(out, f), "w", newline="") as fh:
+            w = csv.DictWriter(fh, list(table[0]))
+            w.writeheader()
+            w.writerows(table)
+    print(f"written to {out}")
+
+
 def value(rows: Sequence[Dict], T: float) -> Optional[Tuple[float, int]]:
     """Ratio to ideal at a time, interpolated in the logarithms.
 
@@ -1038,7 +1159,8 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10) -> 
         Folder of ``noise_vs_frames.py``: ``summary.json`` gives the ideal noise of one GeoSnap frame on Merak, and
         ``aquarius_trace.csv`` and ``geosnap_expected_trace.csv``, where present, the curves of the original figure.
     curves : dict
-        From ``measure``, with ``geo_nod_masked`` (Merak without its worst pixels, from ``masked``) where that was measured.
+        From ``measure``, with ``geo_nod_masked`` (Merak without its worst pixels, from ``masked``) and ``low_200`` and
+        ``low_100`` (low gain, from ``lowgain``) where those were measured.
     mask_drawn : float, default 10
         Percentage of pixels left out of ``geo_nod_masked``, for the legend.
 
@@ -1056,12 +1178,14 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10) -> 
     fig, (a, b) = plt.subplots(2, 1, figsize=(7.2, 9.0), constrained_layout=True)
     blue, ideal = "#1F5FC4", "#8B1A1A"
     looks = {
-        "geo_single": ("GeoSnap, Single Frames (Procyon)", dict(color=blue, ls="none", marker="o", ms=2.6, zorder=5)),
-        "geo_nod": ("GeoSnap, One Nod (Merak)", dict(color=blue, lw=2.2, zorder=6)),
-        "geo_nod_masked": (f"GeoSnap, One Nod (Merak), Worst {mask_drawn:g}% Masked", dict(color="#00A6D6", lw=1.6, ls=(0, (3, 1.2)), zorder=7)),
-        "geo_epseri": ("GeoSnap, One Nod (Eps Eri)", dict(color="#1B9E77", lw=1.6, zorder=6)),
-        "geo_procyon": ("GeoSnap, One Nod (Procyon)", dict(color="#7570B3", lw=1.6, zorder=6)),
-        "geo_dark": ("GeoSnap, Dark", dict(color="#6B6B6B", lw=1.2, ls="-.", zorder=3)),
+        "geo_single": ("GeoSnap High Gain, Single Frames (Procyon)", dict(color=blue, ls="none", marker="o", ms=2.6, zorder=5)),
+        "geo_nod": ("GeoSnap High Gain, One Nod (Merak)", dict(color=blue, lw=2.2, zorder=6)),
+        "geo_nod_masked": (f"GeoSnap High Gain (Merak), Worst {mask_drawn:g}% Masked", dict(color="#00A6D6", lw=1.6, ls=(0, (3, 1.2)), zorder=7)),
+        "geo_epseri": ("GeoSnap High Gain, One Nod (Eps Eri)", dict(color="#1B9E77", lw=1.6, zorder=6)),
+        "geo_procyon": ("GeoSnap High Gain, One Nod (Procyon)", dict(color="#7570B3", lw=1.6, zorder=6)),
+        "geo_dark": ("GeoSnap High Gain, Dark", dict(color="#6B6B6B", lw=1.2, ls="-.", zorder=3)),
+        "low_200": ("GeoSnap Low Gain, One Nod (HIP 25287, 200 ms)", dict(color="#D6247F", lw=2.4, zorder=8)),
+        "low_100": ("GeoSnap Low Gain, One Nod (HIP 25287, 100 ms)", dict(color="#D6247F", lw=1.4, ls=(0, (5, 1.5)), zorder=8)),
         "aq_sky": ("AQUARIUS (Merak)", dict(color="black", lw=2.2, zorder=6)),
         "aq_long": ("AQUARIUS (Six Other Runs)", dict(color="black", lw=1.4, ls="--", zorder=5)),
         "aq_2021": ("AQUARIUS (Test of 2021)", dict(color="black", lw=1.3, ls=":", zorder=5)),
@@ -1091,7 +1215,10 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10) -> 
             b.plot(c["frames"] * frame_s, v, zorder=4, **look)
     a.set(title="Total Noise Against Frames", xscale="log", yscale="log", xlim=(0.7, 4.5e4), ylim=(0.13, ref * 1.8),
           xlabel="Number of Frames Averaged", ylabel="Total Noise [DN]")
-    for x, text in ((180 / FRAME_AQ, "3 min, AQUARIUS"), (180 / 0.012, "3 min, GeoSnap")):
+    marks = [(180 / FRAME_AQ, "3 min, AQUARIUS"), (180 / 0.012, "3 min, GeoSnap High Gain")]
+    if curves.get("low_200"):
+        marks.append((180 / 0.2, "3 min, Low Gain (200 ms)"))
+    for x, text in marks:
         a.axvline(x, color="red", lw=1.5, zorder=2)
         a.text(x * 0.88, ref * 1.55, text, color="#C00000", rotation=90, ha="right", va="top", fontsize=7)
     b.set(title="Noise Relative to Ideal Against Time", xscale="log", xlim=(0.008, 700), ylim=(0, high * 1.08),
@@ -1128,7 +1255,7 @@ def main(argv: Sequence[str]) -> int:
         0 when done.
     """
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("what", choices=("find", "measure", "aquarius", "masked", "plot", "all"))
+    ap.add_argument("what", choices=("find", "measure", "aquarius", "masked", "lowgain", "plot", "all"))
     ap.add_argument("--workers", type=int, default=8, help="worker processes, at most 24")
     ap.add_argument("--out", help="output folder")
     ap.add_argument("--config", help="JSON file whose entries replace those of CONFIG")
@@ -1146,6 +1273,9 @@ def main(argv: Sequence[str]) -> int:
     if a.what == "masked":
         masked(cfg, out)
         return 0
+    if a.what == "lowgain":
+        lowgain(cfg, out, a.workers)
+        return 0
     if a.what == "plot":
         with open(os.path.join(out, "summary.json")) as fh:
             info = json.load(fh)
@@ -1162,6 +1292,11 @@ def main(argv: Sequence[str]) -> int:
             with open(p, newline="") as fh:
                 curves["geo_nod_masked"] = [r for r in csv.DictReader(fh) if r["kind"] == "geo_nod" and
                                             float(r["masked_percent"]) == float(cfg["mask_drawn"])]
+        p = os.path.join(out, "noise_vs_time_lowgain.csv")
+        if os.path.exists(p):
+            with open(p, newline="") as fh:
+                for r in csv.DictReader(fh):
+                    curves.setdefault(r["kind"], []).append(r)
         two_panels(out, cfg["geosnap_samples"], curves, cfg["mask_drawn"])
     print(f"written to {out}")
     return 0
