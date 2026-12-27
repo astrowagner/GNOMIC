@@ -1,0 +1,24 @@
+{
+ "settings": {
+  "folder": "UT20261218",
+  "kind": "SCIENCE",
+  "target": "EpsEri",
+  "ut": "20261219",
+  "files": [1, 2178],
+  "dark": "/Volumes/RAID64TB/GNOMIC/reduction/calib_UT20261219/gnomic_master_dark_UT20261219.fits",
+  "coadd_from": ["/Volumes/RAID64TB/GNOMIC/reduction/EpsEri_UT20261219"],
+  "badpix": "/Volumes/RAID64TB/GNOMIC/reduction/calib_UT20261219_v2/gnomic_badpix_UT20261219_v2.fits",
+  "badpix_bits": 65534,
+  "star_guess": [[1242, 565], [804, 565], [804, 480], [1249, 1165], [814, 1168], [728, 1084], [1164, 1168]],
+  "aperture_split_y": 880,
+  "main_pos_frac": 0.02,
+  "ra_hours": 3.548845822,
+  "dec_deg": -9.458258667,
+  "pa_source": "auto",
+  "split_nods": true,
+  "radius": 440,
+  "prebin": 20,
+  "unstable_ratio": 2.5
+ },
+ "notes": "Eps Eri, night of UT 2026-12-19, files 1-2178 as in EpsEri_UT20261219, whose coadds are copied. Set up as Procyon_UT20261219_all: second bad-pixel mask with LOW_CLIP (bit 1) alone counted as good, angles with precession, nods A and B apart, 440 px cuts and unstable detector areas left out, for KLIP-TPE. The third, sixth and seventh star positions are those of the first 30 min; main_pos_frac 0.02 keeps the 50-odd DX images at (1164, 1168). 20 coadds per binned frame are 94 s of clock time. Coordinates as in EpsEri_UT20261219."
+}

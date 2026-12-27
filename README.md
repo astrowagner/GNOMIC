@@ -95,7 +95,7 @@ python3 make_badpix_mask.py --tag UT20261219 \
 
 ### 2. Reduce a Dataset
 
-Datasets are JSON files in `code/gnomic_reduce/config/datasets/`: `Procyon_UT20261219` (its last 348 files), `Procyon_UT20261219_all` (the complete sequence), `EpsEri_UT20261219`, `Castor_UT20261220` and `Merak_UT20261225`.
+Datasets are JSON files in `code/gnomic_reduce/config/datasets/`: `Procyon_UT20261219` (its last 348 files), `Procyon_UT20261219_all` (the complete sequence), `EpsEri_UT20261219`, `EpsEri_UT20261219_v2` (the same coadds, set up for KLIP-TPE like the complete Procyon), `Castor_UT20261220` and `Merak_UT20261225`.
 
 ```
 reduce-gnomic Procyon_UT20261219 --files 1484 1523 --workers 24 --stop-after stars   # a 40-file test, up to nods
