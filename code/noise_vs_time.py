@@ -48,7 +48,7 @@ noise_vs_time.csv, runs_measured.csv, summary.json
 noise_vs_time_masked.csv
     From ``masked``: Merak's nods and the darks for each percentage of pixels left out.
 noise_vs_time_lowgain.csv, lowgain_runs.csv
-    From ``lowgain``: the curves in low gain, as in noise_vs_time.csv, and each run used.
+    From ``lowgain``: the curves in low gain, as in noise_vs_time.csv, and every run with its jumps.
 noise_vs_time.png, noise_two_panels.png, aquarius_runs.png
     Noise over ideal against time; the same below the noise in DN against the number of frames; each AQUARIUS run
     by itself.
@@ -1018,7 +1018,8 @@ def lowgain(cfg: Dict, out: str, workers: int) -> None:
     cfg : dict
         As for ``read_lowgain``.
     out : str
-        Output folder; ``noise_vs_time_lowgain.csv`` and ``lowgain_runs.csv`` are written there.
+        Output folder; ``noise_vs_time_lowgain.csv`` (without the runs of more than ``aq_most_jumps`` jumps) and
+        ``lowgain_runs.csv`` (all runs) are written there.
     workers : int
         Worker processes.
     """
@@ -1036,6 +1037,11 @@ def lowgain(cfg: Dict, out: str, workers: int) -> None:
                              one_frame_adu=round(one, 3), jumps=jumps(r["v"]),
                              **{f"ratio_{T:g}s": round(v[0], 3) if (v := value(own, T)) else "" for T in (20.0, 60.0, 120.0, 180.0)}))
             print(used[-1], flush=True)
+            if used[-1]["jumps"] > int(cfg["aq_most_jumps"]):
+                cs.pop()
+                print(f"left out: {r['name']}: {used[-1]['jumps']} jumps", flush=True)
+        if not cs:
+            continue
         joint = combine(cs, r["frame_s"])
         rows += [dict(kind=name, **c) for c in joint]
         for T in (2.0, 10.0, 20.0, 60.0, 120.0, 180.0):
