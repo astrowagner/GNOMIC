@@ -113,7 +113,7 @@ def bin_groups(t: Sequence[float], n: int, max_gap: float) -> List[np.ndarray]:
 
 
 @contextmanager
-def bins_without_gaps(t_mid: Optional[Sequence[float]], max_gap: Optional[float]):
+def bins_without_gaps(t_mid: Optional[Sequence[float]], max_gap: Optional[float], min_share: float = 0.0):
     """Make reduce_nomic's pre-binning keep to ``bin_groups``, inside a ``with`` block.
 
     Parameters
@@ -122,6 +122,10 @@ def bins_without_gaps(t_mid: Optional[Sequence[float]], max_gap: Optional[float]
         Mid-time of every coadd of the chunk, seconds.
     max_gap : float or None
         ``bin_max_gap_s``. With either None, reduce_nomic's own bins are kept.
+    min_share : float, default 0
+        ``bin_min_share``: a binned pixel with sky in a smaller share of its coadds becomes NaN. Masked areas keep their
+        place on the detector while the star moves, and the background level differs from coadd to coadd, so a median
+        over changing subsets has steps along their edges.
 
     Yields
     ------
@@ -141,8 +145,15 @@ def bins_without_gaps(t_mid: Optional[Sequence[float]], max_gap: Optional[float]
         if n <= 1:
             return old(cube, angles, exptimes, st, index)
         a, e = np.asarray(angles, float), np.asarray(exptimes, float)
-        res = [old(cube, a[g], e[g], {**st, "prebin": max(2, g.size)}, index=idx[g])
-               for g in bin_groups(np.asarray(t_mid, float)[idx], n, float(max_gap))]
+        res = []
+        for g in bin_groups(np.asarray(t_mid, float)[idx], n, float(max_gap)):
+            b = old(cube, a[g], e[g], {**st, "prebin": max(2, g.size)}, index=idx[g])
+            if min_share > 0:
+                have = np.zeros(cube.shape[1:], int)
+                for i in idx[g]:
+                    have += np.isfinite(cube[i])
+                b[0][0][have < min_share * g.size] = np.nan
+            res.append(b)
         return tuple(np.concatenate([r[q] for r in res]) for q in range(3))
 
     binning.prebin = prebin
@@ -186,7 +197,7 @@ def _chunk(args) -> Dict:
         return dict(base, n_in=int(aligned.shape[0]), bad=list(range(aligned.shape[0])), center=None,
                     center_idl=None, center_gauss=None, center_used=None, dropped=str(err), corrs=[],
                     noises=[], peaks=[], binned=None, angles=[], exptimes=[], coadds=[])
-    with bins_without_gaps(st.get("_t_mid"), st.get("bin_max_gap_s")):
+    with bins_without_gaps(st.get("_t_mid"), st.get("bin_max_gap_s"), float(st.get("bin_min_share") or 0.0)):
         out = preclean_and_bin(centered, np.asarray(ang), np.asarray(exp), np.asarray(coa), st, cn)
     res = dict(base, n_in=out["n_in"], bad=out["bad"], center=list(center), center_idl=diag.get("center_idl"),
                center_gauss=diag.get("center_gauss"), center_used=diag.get("center_used"), dropped=None,

@@ -8,6 +8,9 @@ LBT's latitude and longitude (reduce_nomic's ``lat`` and ``lng`` settings).
 
 With ``pa_precess``, both kinds get the same correction (``precession``): LBT_PARA and reduce_nomic's formula combine the
 target's J2000 coordinates with the sidereal time of the date, which is off by up to about a degree and changes along a sequence.
+Agreement of the two is therefore no proof that either is right; ``altaz_angle`` is a check that does not share the error.
+``assign`` stops when header angles would go uncorrected for want of coordinates, and when they do not have the error that the
+correction takes off.
 
 ``pa_source``: "auto" uses the headers where valid and computes the rest; "header" leaves
 coadds without a valid header angle at NaN; "compute" computes every coadd.
@@ -101,6 +104,49 @@ def computed_angles(times_iso: Sequence[str], ra_hours: float, dec_deg: float, l
     return out
 
 
+def altaz_angle(alt: float, az: float, lat: float) -> float:
+    """Parallactic angle from the telescope's altitude and azimuth.
+
+    Parameters
+    ----------
+    alt, az : float
+        Altitude, and azimuth east of north, degrees (LBT_ALT, LBT_AZ).
+    lat : float
+        Observatory latitude, degrees.
+
+    Returns
+    -------
+    pa : float
+        Degrees in (-180, 180], counted from the pole of the date; add ``north_turn`` for the J2000 north. Refraction and
+        the pointing model enter it, by about 0.1 degree.
+    """
+    p, a, z = np.radians([lat, alt, az])
+    return float(np.degrees(np.arctan2(-np.sin(z) * np.cos(p), np.sin(p) * np.cos(a) - np.cos(p) * np.sin(a) * np.cos(z))))
+
+
+def north_turn(time_iso: str, ra_hours: float, dec_deg: float) -> float:
+    """Position angle of the pole of the date at a target.
+
+    Parameters
+    ----------
+    time_iso : str
+        UTC time, ISO 8601.
+    ra_hours, dec_deg : float
+        Target RA (hours) and Dec (degrees), J2000.
+
+    Returns
+    -------
+    turn : float
+        Degrees, east of the J2000 north.
+    """
+    import astropy.units as u
+    from astropy.coordinates import FK5, SkyCoord
+    from astropy.time import Time
+    star = SkyCoord(ra_hours * 15.0 * u.deg, dec_deg * u.deg, frame=FK5(equinox="J2000"))
+    pole = SkyCoord(0 * u.deg, 90 * u.deg, frame=FK5(equinox=Time(parse_time(time_iso)))).transform_to(FK5(equinox="J2000"))
+    return float(star.position_angle(pole).wrap_at(180 * u.deg).deg)
+
+
 def precession(times_iso: Sequence[str], ra_hours: float, dec_deg: float, lat: float, lng: float) -> np.ndarray:
     """What to add to angles made from J2000 coordinates taken as those of the date.
 
@@ -122,16 +168,18 @@ def precession(times_iso: Sequence[str], ra_hours: float, dec_deg: float, lat: f
     import astropy.units as u
     from astropy.coordinates import FK5, SkyCoord
     from astropy.time import Time
-    eq = Time(parse_time(times_iso[len(times_iso) // 2]))
+    mid = times_iso[len(times_iso) // 2]
+    eq = Time(parse_time(mid))
     star = SkyCoord(ra_hours * 15.0 * u.deg, dec_deg * u.deg, frame=FK5(equinox="J2000"))
     now = star.transform_to(FK5(equinox=eq))
-    pole = SkyCoord(0 * u.deg, 90 * u.deg, frame=FK5(equinox=eq)).transform_to(FK5(equinox="J2000"))
-    turn = star.position_angle(pole).wrap_at(180 * u.deg).deg
+    turn = north_turn(mid, ra_hours, dec_deg)
     new = np.array(computed_angles(times_iso, now.ra.hour, now.dec.deg, lat, lng)) + turn
     return (new - np.array(computed_angles(times_iso, ra_hours, dec_deg, lat, lng)) + 180.0) % 360.0 - 180.0
 
 
 UT1_SOURCE = "not computed"
+HEADER_TOL = 0.05
+"""float : largest median difference of header angles from the J2000 formula with which they are corrected, degrees."""
 
 
 def assign(rows: List[Dict], st: Dict) -> Dict:
@@ -143,21 +191,43 @@ def assign(rows: List[Dict], st: Dict) -> Dict:
         Coadd rows; each gets ``angle`` (degrees, NaN when none), ``angle_src`` ('header',
         'computed' or 'none'), and ``angle_computed`` when coordinates are known.
     st : dict
-        Settings ``pa_source``, ``ra_hours``, ``dec_deg``, ``lat``, ``lng``.
+        Settings ``pa_source``, ``pa_precess``, ``ra_hours``, ``dec_deg``, ``lat``, ``lng``.
+
+    Raises
+    ------
+    ValueError
+        With ``pa_precess``, when header angles would be used and the target's coordinates are not set.
+    RuntimeError
+        With ``pa_precess``, when header angles would be used and differ from the J2000 formula by a median of more than
+        ``HEADER_TOL``: LBT_PARA has been repaired, or the coordinates are wrong.
 
     Returns
     -------
     check : dict
         ``n_header``, ``n_computed``, ``n_none`` and, where both a header and a computed angle
         exist, ``header_minus_computed`` (median, max |difference|, n), the check of the
-        computed angles against LBT_PARA/LBT_PAE.
+        computed angles against LBT_PARA/LBT_PAE, both before the correction for precession; and
+        ``precession_deg``, the smallest and largest correction.
     """
     have_coords = st["ra_hours"] is not None and st["dec_deg"] is not None
     comp = computed_angles([r["t_mid"] for r in rows], st["ra_hours"], st["dec_deg"], st["lat"], st["lng"]) \
         if have_coords else [None] * len(rows)
     fix = precession([r["t_mid"] for r in rows], st["ra_hours"], st["dec_deg"], st["lat"], st["lng"]) \
         if have_coords and st.get("pa_precess") and rows else np.zeros(len(rows))
+    use_header = st["pa_source"] != "compute" and any(header_angle(r) is not None for r in rows)
+    if st.get("pa_precess") and use_header and not have_coords:
+        raise ValueError("pa_precess: LBT_PARA cannot be corrected without the target's J2000 coordinates; set ra_hours and "
+                         "dec_deg in the dataset file (or pa_precess to false to use LBT_PARA as it is)")
     wrap = lambda v: v if v is None else float((v + 180.0) % 360.0 - 180.0)
+    if st.get("pa_precess") and use_header:
+        off = np.array([[wrap(header_angle(r) - c), wrap(header_angle(r) - c - dp)] for r, c, dp in zip(rows, comp, fix)
+                        if header_angle(r) is not None])
+        raw, done = np.median(np.abs(off), axis=0)
+        if raw > HEADER_TOL:
+            raise RuntimeError(f"pa_precess: LBT_PARA differs from the J2000 formula by a median of {raw:.3f} deg, and from the "
+                               f"angle with precession by {done:.3f} deg. " +
+                               ("LBT_PARA seems to include precession now" if done < min(raw, 0.2) else "Check ra_hours and dec_deg") +
+                               '; pa_source "compute" does not use it')
     diffs = []
     for r, c, dp in zip(rows, comp, fix):
         h = header_angle(r)

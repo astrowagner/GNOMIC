@@ -100,7 +100,8 @@ GNOMIC_DEFAULTS: Dict[str, Any] = {
     "pa_source": "auto",        # "auto": LBT_PARA/LBT_PAE where valid, else computed; "header"; "compute"
     "ra_hours": None,           # target RA in hours (ICRS), for computed angles
     "dec_deg": None,            # target Dec in degrees
-    "pa_precess": True,         # angles from the J2000 north, with the target precessed to the date (needs ra_hours, dec_deg);
+    "pa_precess": True,         # angles from the J2000 north, with the target precessed to the date (needs ra_hours, dec_deg,
+                                # and stops where header angles do not have the error);
                                 # False = J2000 coordinates taken as those of the date, as LBT_PARA and reduce_nomic do
     # cut and the reduce_nomic stages
     "sides": None,              # aperture names in product files; default SX, DX for 2 stars, else s1, s2, ...
@@ -110,9 +111,11 @@ GNOMIC_DEFAULTS: Dict[str, Any] = {
     "chunk": 200,               # coadds per chunk (each chunk is aligned and centered on its own median)
     "prebin": 10,               # coadds per binned frame (10 x 1.2 s = 12 s)
     "bin_max_gap_s": 45.0,      # a binned frame holds no coadds on both sides of a longer pause, such as the other nod; None = it may
+    "bin_min_share": 0.9,       # a binned pixel is NaN with sky in a smaller share of its coadds (the masked areas move with the star)
     "unstable_ratio": None,     # set detector areas to NaN whose background-subtracted signal varies, at the PSF's scale, by more
                                 # than this many times the typical rms (``unstable.build``); None = keep them
     "unstable_grow": 6.0,       # ... grown by this many pixels
+    "unstable_edge": 25.0,      # ... with everything within this many pixels of the unlit detector (cut_field_margin counts)
     "unstable_pairs": 250,      # ... measured from this many pairs of opposite nods
     "unstable_star_r": 130.0,   # ... not measured within this many pixels of a star
     "pre_corr_thresh_1": 0.90,  # pre-clean thresholds (reduce_nomic's are 0.99, 1.05 and 0.95)

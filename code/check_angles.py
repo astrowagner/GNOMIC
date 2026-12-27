@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Check computed parallactic angles against LBT_PARA and LBT_PAE, from headers only.
+"""Check parallactic angles against LBT_PARA and LBT_PAE, and against the telescope's altitude and azimuth.
 
 For every file of a dataset (its JSON file in ``gnomic_reduce/config/datasets``), the angle is
 computed at DATE-OBS and at DATE-END with reduce_nomic's formula (``gnomic_reduce.angles``),
 from the file's own LBT_RA and LBT_DEC where present and else from the dataset's ``ra_hours``
-and ``dec_deg``, and compared with LBT_PARA and LBT_PAE. Reads only headers; writes one CSV.
+and ``dec_deg``, and compared with LBT_PARA and LBT_PAE. The two agree because both take the J2000 coordinates as those of
+the date; it does not show that they are right. So LBT_PARA, and the angle corrected for precession that the reduction uses,
+are also compared with the angle from LBT_ALT and LBT_AZ at DATE-OBS, which needs neither coordinates nor time. Reads only
+headers; writes one CSV.
 
 Usage
 -----
@@ -15,7 +18,9 @@ Output
 CSV (default ``<out root>/angle_check_<dataset>.csv``, never overwritten)
     One row per file: name, DATE-OBS, DATE-END, LBT_PARA, LBT_PAE, the coordinates used and
     their source, the computed angles and the differences (header minus computed, degrees,
-    wrapped to (-180, 180]). The median and largest |difference| are printed.
+    wrapped to (-180, 180]); the corrected angle at DATE-OBS, the angle from altitude and azimuth, both from the J2000
+    north, and LBT_PARA and the corrected angle minus the latter. The medians and largest |differences| are printed; those
+    from altitude and azimuth leave out files under 0.5 deg of the zenith.
 """
 from __future__ import annotations
 
@@ -105,7 +110,7 @@ def main(argv: List[str]) -> int:
         print(f"{out} exists; nothing written", file=sys.stderr)
         return 2
     files = inventory.build(st)
-    rows, diffs = [], []
+    rows, diffs, alts = [], [], []
     for f in files:
         c = parse_ra_dec(f.ra_hdr, f.dec_hdr)
         src = "header" if c else "dataset"
@@ -118,9 +123,18 @@ def main(argv: List[str]) -> int:
         d0 = wrap(f.pa - comp[0]) if f.pa is not None else None
         d1 = wrap(f.pae - comp[1]) if f.pae is not None else None
         diffs += [x for x in (d0, d1) if x is not None]
+        aa = para_aa = fixed_aa = None
+        fixed = wrap(comp[0] + float(angles.precession(t[:1], c[0], c[1], st["lat"], st["lng"])[0]))
+        if f.alt is not None and f.az is not None:
+            aa = wrap(angles.altaz_angle(f.alt, f.az, st["lat"]) + angles.north_turn(t[0], c[0], c[1]))
+            para_aa = wrap(f.pa - aa) if f.pa is not None else None
+            fixed_aa = wrap(fixed - aa)
+            if para_aa is not None and f.alt < 89.5:
+                alts.append((para_aa, fixed_aa))
         rows.append({"name": f.name, "date_obs": f.date_obs, "date_end": f.date_end, "lbt_para": f.pa,
                      "lbt_pae": f.pae, "ra_hours": c[0], "dec_deg": c[1], "coords_from": src,
-                     "computed_obs": comp[0], "computed_end": comp[1], "diff_obs": d0, "diff_end": d1})
+                     "computed_obs": comp[0], "computed_end": comp[1], "diff_obs": d0, "diff_end": d1,
+                     "corrected_obs": fixed, "altaz_obs": aa, "para_minus_altaz": para_aa, "corrected_minus_altaz": fixed_aa})
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     with open(out, "x", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=list(rows[0]))
@@ -132,6 +146,11 @@ def main(argv: List[str]) -> int:
               f"max |{np.max(np.abs(d)):.4f}| deg")
     else:
         print(f"{len(rows)} files: no valid LBT_PARA or LBT_PAE to compare")
+    if alts:
+        d = np.array(alts)
+        for name, k in (("LBT_PARA", 0), ("corrected for precession", 1)):
+            print(f"{len(d)} files with altitude and azimuth: {name} minus their angle median {np.median(d[:, k]):+.3f} deg, "
+                  f"from {d[:, k].min():+.3f} to {d[:, k].max():+.3f}")
     print(f"written: {out}")
     return 0
 

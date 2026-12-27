@@ -30,7 +30,7 @@ Data assessment and reduction code for GNOMIC, the upgraded LBTI/NOMIC 10 µm ca
 | `code/run_merak_ut20261225.sh` | Runs the calibration, the reduction and the nodding check of Merak, UT 2026-12-25. |
 | `code/make_badpix_mask.py` | Master dark, noise map and bit-flag bad-pixel mask from a night's darks. |
 | `code/test_background_separation.py` | Tests how far away in time the background files should be. |
-| `code/check_angles.py` | Checks computed parallactic angles against LBT_PARA/LBT_PAE, from headers. |
+| `code/check_angles.py` | Checks parallactic angles against LBT_PARA/LBT_PAE and against LBT_ALT/LBT_AZ, from headers. |
 | `code/check_linearity.py` | Checks a bright star for saturation and nonlinearity against a fainter one of the same night. |
 | `code/qagpm_throughput.py` | Off-axis throughput of a Q-AGPM mask from files in which the star is stepped onto it. |
 | `code/qagpm_products.py` | Figures, tables and off-axis PSF library of the Q-AGPM throughput write-up. |
@@ -108,7 +108,7 @@ reduce-gnomic EpsEri_UT20261219 --workers 24                                    
 - **`--resume`:** continues a run from its last finished stage. A new `--set` affects only the stages still to run.
 - **`--redo-from STAGE`** (with `--resume`): moves the results of `stars`, `angles`, `background` or `products` and everything after them into `prev_<UTC>/` and makes them again.
 - **`coadd_from`:** finished reductions whose coadds are copied instead of read again from the raw files. They must have the same dark and the same frames per coadd. A coadd stage that stopped goes on at the file where it stopped.
-- **Angles:** computed and header angles are corrected for precession from J2000 to the date (`pa_precess`), 0.1 to 0.8 deg for these stars and changing through the night.
+- **Angles:** computed and header angles are corrected for precession from J2000 to the date (`pa_precess`), 0.1 to 0.8 deg for these stars and changing through the night. A run stops when header angles are used without the target's coordinates, or when LBT_PARA does not have the error (it may be repaired one day).
 - **Background:** coadds of one nod within `bg_share_s` (12 s) share their background median.
 - **Binning:** a binned frame never holds coadds from both sides of a pause longer than `bin_max_gap_s` (45 s), such as the other nod.
 - **Unstable areas:** with `unstable_ratio` (2.5 for the complete Procyon sequence), detector areas whose background-subtracted signal varies by more than that many times the typical rms at the PSF's scale are set to NaN in the cuts (`code/gnomic_reduce/unstable.py`). `--resume --redo-from products --set unstable_ratio=2.5` adds it to a finished reduction.
@@ -174,7 +174,7 @@ klip-tpe-gnomic /Volumes/RAID64TB/GNOMIC/reduction/Procyon_UT20261219_wide --wor
 python3 check_angles.py Castor_UT20261220
 ```
 
-This compares LBT_PARA and LBT_PAE with angles computed from DATE-OBS and DATE-END (using the files' LBT_RA and LBT_DEC). It reads only headers.
+This compares LBT_PARA and LBT_PAE with angles computed from DATE-OBS and DATE-END (using the files' LBT_RA and LBT_DEC). Their agreement does not show that they are right, since both leave out precession; the comparison with the angle from LBT_ALT and LBT_AZ does. It reads only headers.
 
 ### Tests
 

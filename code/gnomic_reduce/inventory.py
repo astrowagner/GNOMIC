@@ -101,6 +101,8 @@ class FileInfo:
         Telescope offset cards (ROFFSETX, ...), as written.
     ra_hdr, dec_hdr : float or None
         LBT_RA and LBT_DEC when present, as written.
+    alt, az : float or None
+        LBT_ALT and LBT_AZ, degrees.
     status : str
         'ok', or why the file is left out.
     """
@@ -123,6 +125,8 @@ class FileInfo:
     offsets: Dict[str, float] = field(default_factory=dict)
     ra_hdr: Optional[str] = None
     dec_hdr: Optional[str] = None
+    alt: Optional[float] = None
+    az: Optional[float] = None
     status: str = "ok"
     gcoadd: int = 1
     nods: Optional[List[str]] = None
@@ -184,6 +188,7 @@ def _info(path: str) -> FileInfo:
     ra, dec = lay.card("LBT_RA"), lay.card("LBT_DEC")
     info.ra_hdr = None if ra is None else str(ra)
     info.dec_hdr = None if dec is None else str(dec)
+    info.alt, info.az = valid_pa(lay.card("LBT_ALT")), valid_pa(lay.card("LBT_AZ"))
     if info.t_obs is None:
         info.status = "no DATE-OBS"
     return info

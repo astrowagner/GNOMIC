@@ -9,7 +9,7 @@ images, the bad pixels, the unlit field and the crossed field stops are masked, 
 30 px) are taken off, and the rest is smoothed to about the PSF (sigma 7 px), all by normalized convolution. Within ``unstable_star_r`` of
 either nod's star the halo hides the detector, and nothing is flagged. The rms over
 the pairs divided by its median over the field is the map; areas above ``unstable_ratio``, grown by ``unstable_grow``
-pixels, are set to NaN in the cuts when the products are made (``mask_cuts``).
+pixels, and the strip within ``unstable_edge`` pixels of the unlit detector are set to NaN in the cuts when the products are made (``mask_cuts``).
 """
 from __future__ import annotations
 
@@ -124,7 +124,8 @@ def build(stack_path: str, shape: Sequence[int], t_s: np.ndarray, stars: Sequenc
     lit : ndarray of bool, shape (ny, nx), or None
         Lit field (``background.lit_field``).
     st : dict
-        Settings ``unstable_ratio``, ``unstable_grow``, ``unstable_pairs``, ``unstable_star_r``, ``bg_exclude_y``
+        Settings ``unstable_ratio``, ``unstable_grow``, ``unstable_edge``, ``unstable_pairs``, ``unstable_star_r``,
+        ``cut_field_margin``, ``bg_exclude_y``
         and ``workers``.
     work : str
         Work folder.
@@ -172,11 +173,15 @@ def build(stack_path: str, shape: Sequence[int], t_s: np.ndarray, stars: Sequenc
     grow = float(st["unstable_grow"])
     if hot.any() and grow > 0:
         hot = ndimage.distance_transform_edt(~hot) <= grow
+    edge = float(st.get("unstable_edge") or 0.0) - float(st.get("cut_field_margin") or 0.0)
+    if lit is not None and edge > 0:
+        rim = ndimage.distance_transform_edt(ndimage.binary_closing(np.pad(lit, 20), iterations=15)[20:-20, 20:-20]) <= edge
+        hot |= rim & lit
     path = os.path.join(work, "unstable.npy")
     np.save(path, hot)
     field = lit if lit is not None else ~masked
     log(f"unstable areas: {len(pairs)} pairs of opposite nods; {100 * hot[field].mean():.1f}% of the lit field is above "
-        f"{st['unstable_ratio']} times the typical rms at the PSF's scale, grown by {grow:g} px")
+        f"{st['unstable_ratio']} times the typical rms at the PSF's scale, grown by {grow:g} px, or at the field's edge")
     return path
 
 
