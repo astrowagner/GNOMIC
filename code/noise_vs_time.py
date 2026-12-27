@@ -26,6 +26,8 @@ Method
 - **Ideal:** for GeoSnap, photon and read noise from the cold-test gains. For AQUARIUS, whose gain is not measured
   here, the measured noise between frames two apart, over sqrt(N). Excess low-frequency noise may already be in that
   value, so the AQUARIUS ratios are lower limits.
+- **Region mask:** the warm patch, the edges of the field stops and the edge of the field are left out of every GeoSnap curve,
+  and every GeoSnap curve is measured one aperture at a time. Pairs of blocks are counted per aperture.
 - **Low gain:** the pixels are those of the high-gain curves, less the surroundings of the star's positions of that night.
   The ideal is the measured noise of neighboring images (0.4 or 0.5 s apart), because the gain was not measured
   independently and the darks are clipped. As for AQUARIUS, the ratios are lower limits.
@@ -76,7 +78,11 @@ CONFIG: Dict = {
     "nomic": ROOT + "/NOMIC",
     "reduction": ROOT + "/GNOMIC/reduction",
     "geosnap_samples": ROOT + "/GNOMIC/reduction/noise_vs_frames_UT20261225",
-    "out": ROOT + "/GNOMIC/reduction/noise_vs_time_UT20261226",
+    "out": ROOT + "/GNOMIC/reduction/noise_vs_time_UT20261227",
+    "earlier": [ROOT + "/GNOMIC/reduction/noise_vs_time_UT20261226"],
+    "region_mask": ROOT + "/GNOMIC/reduction/noise_vs_time_UT20261227/gnomic_region_mask.npz",
+    "lowgain_calib": ROOT + "/GNOMIC/reduction/noise_vs_time_UT20261227/lowgain_calib.npz",
+    "least_pixels": 500,
     "nomic_badpix": ROOT + "/NOMIC/calib/master_badmap_2022.fits",
     "aq_sky": ["BetaUma_11/skys1", "BetaUma_11/skys2", "BetaUma_11/skys3", "BetaUma_11/skys4", "BetaUma_11/skys5",
                "BetaUma_10/skys1", "BetaUma_10/skys2", "BetaUma_10/skys3", "BetaUma_10/skys4", "BetaUma_10/skys5",
@@ -87,15 +93,15 @@ CONFIG: Dict = {
     "aq_long_max_frames": 6600,
     "aq_most_jumps": 5,
     "aq_npix": 8000,
-    "mask_percent": [0, 1, 5, 10, 20, 30],
+    "mask_percent": [0, 10],
     "mask_drawn": 10,
     "lowgain_data": nvf.ROOT + "/data/UT20261227/raw/GNOMIC_UT20261227_{:05d}.fits",
     "lowgain_stars": [[764, 577], [740, 577], [1308, 609], [764, 1121], [740, 1121], [1308, 1153], [588, 673], [588, 1105]],
     "lowgain_trim_s": 2.0,
     "lowgain": {
-        "low_200": {"label": "GeoSnap Low Gain, One Nod (HIP 25287, 200 ms)",
+        "low_200": {"label": "GeoSnap Low Gain, One Nod (Merak, 200 ms)",
                     "files": [[328, 526], [537, 591], [602, 636], [647, 682], [692, 727], [737, 771], [781, 820]]},
-        "low_100": {"label": "GeoSnap Low Gain, One Nod (HIP 25287, 100 ms)", "files": [[106, 148], [154, 259], [266, 322]]},
+        "low_100": {"label": "GeoSnap Low Gain, One Nod (Merak, 100 ms)", "files": [[106, 148], [154, 259], [266, 322]]},
     },
     "aq_dark_adu": 3500.0,
     "aq_sat_adu": 28000.0,
@@ -411,7 +417,7 @@ def read_nomic(cfg: Dict, out: str, name: str, paths: Sequence[str], workers: in
         ``v`` (shape (n, npix), ADU), ``t`` (mid-frame time, s), ``frames`` (per image, 1), ``dt`` (s), ``name``. Runs shorter
         than 60 s, dark ones and ones without enough pixels are left out.
     """
-    p = os.path.join(out, f"samples_{name}.npz")
+    p = found(cfg, out, f"samples_{name}.npz")
     if not os.path.exists(p):
         from astropy.io import fits
         paths = paths() if callable(paths) else paths
@@ -460,7 +466,7 @@ def read_gapped(cfg: Dict, out: str, name: str, pix: Dict) -> List[Dict]:
     name : str
         Reduction (``EpsEri_UT20261219``); its ``coadds.csv`` and ``work/coadds.f32`` (dark-subtracted, detector X, Y) are read.
     pix : dict
-        ``xy`` and ``quad`` of the GeoSnap pixels.
+        ``xy``, ``quad`` and ``use`` (False for pixels to leave out) of the GeoSnap pixels.
 
     Returns
     -------
@@ -477,7 +483,7 @@ def read_gapped(cfg: Dict, out: str, name: str, pix: Dict) -> List[Dict]:
     if side * side != size:
         raise SystemExit(f"{stack}: size does not fit {len(L)} square coadds")
     x, y = pix["xy"].T
-    p = os.path.join(out, f"samples_{name}.npy")
+    p = found(cfg, out, f"samples_{name}.npy")
     if not os.path.exists(p):
         m = np.memmap(stack, np.float32, "r", shape=(len(L), side, side))
         v = np.empty((len(L), len(x)), np.float32)
@@ -510,14 +516,81 @@ def read_gapped(cfg: Dict, out: str, name: str, pix: Dict) -> List[Dict]:
             if q["t"][-1] - q["t"][0] < cfg["gapped_least_s"]:
                 continue
             use = (y < split) if nm == "SX" else (y >= split)
-            use = use & (np.hypot(x - q["x"], y - q["y"]) > cfg["star_r"])
+            use = use & pix["use"] & (np.hypot(x - q["x"], y - q["y"]) > cfg["star_r"])
             a = np.array(v[q["i"][0]:q["i"][-1] + 1][np.array(q["i"]) - q["i"][0]][:, use])
             good = np.isfinite(a).all(0)
-            if good.sum() < 1000:
+            if good.sum() < cfg["least_pixels"]:
                 continue
             runs.append(dict(v=a[:, good], t=np.array(q["t"]), frames=n0, dt=n0 * 0.012, quad=pix["quad"][use][good],
                              name=f"{name} {nm} {L[q['i'][0]]['num']}-{L[q['i'][-1]]['num']}"))
     return runs
+
+
+def found(cfg: Dict, out: str, name: str) -> str:
+    """Path of a file of samples, new or from an earlier run.
+
+    Parameters
+    ----------
+    cfg : dict
+        ``earlier`` (folders of earlier runs, only read).
+    out : str
+        Output folder.
+    name : str
+        File name.
+
+    Returns
+    -------
+    path : str
+        The file in ``out``, or the first one in ``earlier`` where ``out`` has none; the path in ``out`` when there is none at all.
+    """
+    for folder in [out] + list(cfg.get("earlier", [])):
+        if os.path.exists(os.path.join(folder, name)):
+            return os.path.join(folder, name)
+    return os.path.join(out, name)
+
+
+def outside(cfg: Dict, xy: np.ndarray) -> np.ndarray:
+    """Tell which pixels the region mask leaves.
+
+    Parameters
+    ----------
+    cfg : dict
+        ``region_mask``: .npz file whose ``full`` (detector X, Y) is 0 in the usable field, or empty for no mask.
+    xy : ndarray of int, shape (npix, 2)
+        Detector X, Y.
+
+    Returns
+    -------
+    ok : ndarray of bool, shape (npix,)
+        True outside the warm patch, the edges of the field stops and the edge of the field.
+    """
+    if not cfg.get("region_mask"):
+        return np.ones(len(xy), bool)
+    return np.load(cfg["region_mask"])["full"][xy[:, 1], xy[:, 0]] == 0
+
+
+def apertures(cfg: Dict, runs: Sequence[Dict]) -> List[Dict]:
+    """Split runs into one run per aperture.
+
+    Parameters
+    ----------
+    cfg : dict
+        ``least_pixels`` (an aperture with fewer is left out).
+    runs : sequence of dict
+        Runs with ``v`` (shape (n, npix)) and ``upper`` (True for the pixels of the upper aperture, shape (npix,)).
+
+    Returns
+    -------
+    parts : list of dict
+        The runs of the lower and the upper aperture, with every array of npix values cut to match.
+    """
+    parts = []
+    for r in runs:
+        for name, side in (("lower", ~r["upper"]), ("upper", r["upper"])):
+            if side.sum() >= cfg["least_pixels"]:
+                cut = {k: q[side] for k, q in r.items() if isinstance(q, np.ndarray) and k != "t" and q.shape == side.shape}
+                parts.append({**r, **cut, "v": r["v"][:, side], "name": f"{r['name']}, {name} aperture"})
+    return parts
 
 
 def time_curve(run: Dict, one: float, frame_s: float, times: Sequence[float]) -> List[Dict]:
@@ -650,7 +723,8 @@ def geosnap_runs(cfg: Dict, pix: Dict, keep: np.ndarray,
     Returns
     -------
     kinds : dict of list of dict
-        Runs of ``single``, ``nod``, ``stare`` and ``dark``, as in ``read_nomic`` with ``quad`` and ``level`` (above the dark, ADU).
+        Runs of ``single``, ``nod``, ``stare`` and ``dark``, as in ``read_nomic`` with ``quad``, ``level`` (above the dark, ADU) and
+        ``upper`` (True in the upper aperture).
     """
     from astropy.io import fits
     c = nvf.CONFIG if "geosnap_config" not in cfg else {**nvf.CONFIG, **cfg["geosnap_config"]}
@@ -666,7 +740,7 @@ def geosnap_runs(cfg: Dict, pix: Dict, keep: np.ndarray,
         code = np.arange(len(v), dtype=np.int64)[:, None] * n + np.arange(n, dtype=np.int64)
         for r in nvf.split_runs({**z, "v": code}, c["sets"][name], c, y):
             i, px = r[:, 0] // n, r[0] % n
-            out.setdefault(name, []).append(dict(v=v[i][:, px], t=i * di, frames=co, dt=di, quad=quad[px], level=level[px],
+            out.setdefault(name, []).append(dict(v=v[i][:, px], t=i * di, frames=co, dt=di, quad=quad[px], level=level[px], upper=y[px] >= c["split_y"],
                                                  name=f"{name} image {i[0]}-{i[-1]}"))
         del code
     return out
@@ -760,9 +834,11 @@ def measure(cfg: Dict, out: str, workers: int, geosnap: bool = True) -> Tuple[Di
         model = {"gain": nvf.CONFIG["gain"], "read_noise": nvf.CONFIG["read_noise"]}
         g = {**nvf.CONFIG, **cfg.get("geosnap_config", {})}
         pix = dict(np.load(os.path.join(cfg["geosnap_samples"], "pixels.npz")))
-        keep = nvf.unclipped(g, pix["xy"])
+        lit = nvf.unclipped(g, pix["xy"])
+        keep = lit & outside(cfg, pix["xy"])
+        print(f"GeoSnap pixels: {lit.sum()} not clipped, {keep.sum()} of them outside the region mask", flush=True)
         geo = lambda r: nvf.model_noise(r["level"], r["quad"], model)
-        G = geosnap_runs(cfg, pix, keep)
+        G = {k: apertures(cfg, q) for k, q in geosnap_runs(cfg, pix, keep).items()}
         add("geo_single", "GeoSnap, Single Frames (Procyon)", G["single"], 0.012, geo)
         add("geo_nod", "GeoSnap, One Nod (Merak, UT Dec 25)", G["nod"], 0.012, geo)
         add("geo_stare", "GeoSnap, No Nods (Merak, UT Dec 25)", G["stare"], 0.012, geo)
@@ -770,7 +846,7 @@ def measure(cfg: Dict, out: str, workers: int, geosnap: bool = True) -> Tuple[Di
         add("geo_dark", "GeoSnap, Dark, Relative to Merak's Ideal", G["dark"], 0.012, lambda r: sky)
         if "geo_dark" in kinds:                       # no photon noise is in the darks, so nothing is taken out or put back (no pauses)
             kinds["geo_dark"]["label"] = "GeoSnap, Dark (Over Merak's Ideal)"
-        pk = dict(xy=pix["xy"][keep], quad=pix["quad"][keep])
+        pk = dict(xy=pix["xy"][lit], quad=pix["quad"][lit], use=keep[lit])
         for name in cfg["gapped"]:
             runs = read_gapped(cfg, out, name, pk)
             add("geo_" + name.split("_")[0].lower(), f"GeoSnap, One Nod ({'Eps Eri' if name.startswith('Eps') else name.split('_')[0]}, UT Dec 19)", runs, 0.012,
@@ -810,7 +886,7 @@ def measure(cfg: Dict, out: str, workers: int, geosnap: bool = True) -> Tuple[Di
 
     sky_runs = [r for n in cfg["aq_sky"] for r in folder(n)]
     long_runs = []
-    p = os.path.join(out, "nomic_runs.csv")
+    p = found(cfg, out, "nomic_runs.csv")
     if os.path.exists(p):
         with open(p, newline="") as fh:
             L = [r for r in csv.DictReader(fh) if r["folder"] not in done]
@@ -895,7 +971,7 @@ def masked(cfg: Dict, out: str) -> None:
     g = {**nvf.CONFIG, **cfg.get("geosnap_config", {})}
     model = {"gain": nvf.CONFIG["gain"], "read_noise": nvf.CONFIG["read_noise"]}
     pix = dict(np.load(os.path.join(cfg["geosnap_samples"], "pixels.npz")))
-    keep = nvf.unclipped(g, pix["xy"])
+    keep = nvf.unclipped(g, pix["xy"]) & outside(cfg, pix["xy"])
     G = geosnap_runs(cfg, pix, keep, ("nod", "dark"))
     y = pix["xy"][keep][:, 1]
     side = {n: (y < g["split_y"]) == (n == "SX") for n in ("SX", "DX")}
@@ -907,12 +983,12 @@ def masked(cfg: Dict, out: str) -> None:
 
     def cut(r: Dict, ok: np.ndarray) -> Dict:
         """Run ``r`` with the pixels ``ok`` alone."""
-        return {**r, "v": r["v"][:, ok], "quad": r["quad"][ok], "level": r["level"][ok]}
+        return {**r, "v": r["v"][:, ok], "quad": r["quad"][ok], "level": r["level"][ok], "upper": r["upper"][ok]}
 
     def measure_kind(kind: str, pct: float, runs: Sequence[Dict], ideal: Optional[float] = None) -> None:
         """Add the joint curve of ``runs`` to the table; ``ideal`` replaces each run's own noise of one frame, ADU."""
         cs = []
-        for r in runs:
+        for r in apertures(cfg, runs):
             one = ideal or nvf.model_noise(r["level"], r["quad"], model)
             c = time_curve(r, one, 0.012, grid(r["dt"], (r["t"][-1] - r["t"][0] + r["dt"]) / 2))
             if c:
@@ -962,7 +1038,8 @@ def read_lowgain(cfg: Dict, out: str, name: str, workers: int) -> List[Dict]:
     -------
     runs : list of dict
         Runs at one pointing with both loops closed: ``v`` (shape (n, npix), ADU), ``t`` (mid-times, s), ``frames`` (per image),
-        ``dt`` (time per image, s), ``frame_s`` (frame period, s), ``quad`` and ``name``.
+        ``dt`` (time per image, s), ``frame_s`` (frame period, s), ``quad``, ``xy``, ``upper`` (True in the upper aperture) and
+        ``name``, without the pixels of the region mask.
     """
     g = {**nvf.CONFIG, **cfg.get("geosnap_config", {})}
     pix = dict(np.load(os.path.join(cfg["geosnap_samples"], "pixels.npz")))
@@ -971,7 +1048,7 @@ def read_lowgain(cfg: Dict, out: str, name: str, workers: int) -> List[Dict]:
         ok &= np.hypot(pix["xy"][:, 0] - x, pix["xy"][:, 1] - y) > g["star_r"]
     runs = []
     for a, b in cfg["lowgain"][name]["files"]:
-        p = os.path.join(out, f"samples_{name}_{a:05d}.npz")
+        p = found(cfg, out, f"samples_{name}_{a:05d}.npz")
         if not os.path.exists(p):
             from gnomic_reduce.inventory import parse_time
             with ProcessPoolExecutor(max_workers=max(1, min(workers, 24)), mp_context=mp.get_context("spawn")) as ex:
@@ -988,8 +1065,9 @@ def read_lowgain(cfg: Dict, out: str, name: str, workers: int) -> List[Dict]:
             print(f"{name}: read files {a}-{b}", flush=True)
         z = dict(np.load(p))
         i = (z["t"] >= z["t"][0] + cfg["lowgain_trim_s"]) & (z["t"] <= z["t"][-1] - cfg["lowgain_trim_s"])
-        runs.append(dict(v=z["v"][i], t=z["t"][i], frames=int(z["coadd"]), dt=float(z["dt"]), frame_s=float(z["dt"]) / int(z["coadd"]),
-                         quad=z["quad"], name=f"{name} files {a}-{b}"))
+        use = outside(cfg, pix["xy"][ok])
+        runs.append(dict(v=z["v"][i][:, use], t=z["t"][i], frames=int(z["coadd"]), dt=float(z["dt"]), frame_s=float(z["dt"]) / int(z["coadd"]),
+                         quad=z["quad"][use], xy=pix["xy"][ok][use], upper=pix["xy"][ok][use][:, 1] >= g["split_y"], name=f"{name} files {a}-{b}"))
     return runs
 
 
@@ -1016,33 +1094,46 @@ def lowgain(cfg: Dict, out: str, workers: int) -> None:
     Parameters
     ----------
     cfg : dict
-        As for ``read_lowgain``.
+        As for ``read_lowgain``, and ``lowgain_calib``: file of ``lowgain_calib.py`` with the ``gain`` (e-/ADU) and ``read_noise``
+        (e-) of quadrants 1, 2, 5 and 6 and the ``zero`` level of each pixel (ADU). Without it, the ideal is each run's own noise
+        between neighboring images.
     out : str
         Output folder; ``noise_vs_time_lowgain.csv`` (without the runs of more than ``aq_most_jumps`` jumps) and
         ``lowgain_runs.csv`` (all runs) are written there.
     workers : int
         Worker processes.
     """
-    rows, used = [], []
-    for name, q in cfg["lowgain"].items():
+    rows, used, cal = [], [], None
+    if cfg.get("lowgain_calib") and os.path.exists(cfg["lowgain_calib"]):
+        cal = dict(np.load(cfg["lowgain_calib"]))
+        model = {k: {str(q): float(v) for q, v in zip((1, 2, 5, 6), cal[k])} for k in ("gain", "read_noise")}
+    print("ideal: " + ("photon and read noise from the measured gains" if cal else "noise between neighboring images"), flush=True)
+    for name in cfg["lowgain"]:
         cs = []
-        for r in read_lowgain(cfg, out, name, workers):
-            one, span = neighbor_noise(r), r["t"][-1] - r["t"][0] + r["dt"]
-            c = time_curve(r, one, r["frame_s"], grid(r["dt"], span / 2))
-            if not c:
-                continue
-            cs.append((c, one))
-            own = combine([(c, one)], r["frame_s"])
-            used.append(dict(kind=name, run=r["name"], images=len(r["t"]), seconds=round(span, 1), pixels=r["v"].shape[1], level_adu=round(float(np.median(r["v"])), 1),
-                             one_frame_adu=round(one, 3), jumps=jumps(r["v"]),
-                             **{f"ratio_{T:g}s": round(v[0], 3) if (v := value(own, T)) else "" for T in (20.0, 60.0, 120.0, 180.0)}))
-            print(used[-1], flush=True)
-            if used[-1]["jumps"] > int(cfg["aq_most_jumps"]):
-                cs.pop()
-                print(f"left out: {r['name']}: {used[-1]['jumps']} jumps", flush=True)
+        for whole in read_lowgain(cfg, out, name, workers):
+            n_jumps = jumps(whole["v"])
+            if n_jumps > int(cfg["aq_most_jumps"]):
+                print(f"left out: {whole['name']}: {n_jumps} jumps", flush=True)
+            if cal:
+                whole["level"] = whole["v"].mean(0, dtype=np.float64) - cal["zero"][whole["xy"][:, 1], whole["xy"][:, 0]]
+                ok = np.isfinite(whole["level"])
+                whole = {**whole, "v": whole["v"][:, ok], **{k: whole[k][ok] for k in ("quad", "level", "upper")}}
+            for r in apertures(cfg, [whole]):
+                own_noise, span = neighbor_noise(r), r["t"][-1] - r["t"][0] + r["dt"]
+                one = nvf.model_noise(r["level"], r["quad"], model) if cal else own_noise
+                c = time_curve(r, one, r["frame_s"], grid(r["dt"], span / 2))
+                if not c:
+                    continue
+                own = combine([(c, one)], r["frame_s"])
+                used.append(dict(kind=name, run=r["name"], images=len(r["t"]), seconds=round(float(span), 1), pixels=r["v"].shape[1],
+                                 level_adu=round(float(np.median(r["v"])), 1), one_frame_adu=round(one, 3), neighbor_noise_adu=round(own_noise, 3), jumps=n_jumps,
+                                 **{f"ratio_{T:g}s": round(v[0], 3) if (v := value(own, T)) else "" for T in (20.0, 60.0, 120.0, 180.0)}))
+                print(" ".join(str(q) for q in used[-1].values()), flush=True)
+                if n_jumps <= int(cfg["aq_most_jumps"]):
+                    cs.append((c, one))
         if not cs:
             continue
-        joint = combine(cs, r["frame_s"])
+        joint = combine(cs, whole["frame_s"])
         rows += [dict(kind=name, **c) for c in joint]
         for T in (2.0, 10.0, 20.0, 60.0, 120.0, 180.0):
             v = value(joint, T)
@@ -1190,8 +1281,8 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10) -> 
         "geo_epseri": ("GeoSnap High Gain (Eps Eri)", dict(color="#1B9E77", lw=1.6, zorder=6)),
         "geo_procyon": ("GeoSnap High Gain (Procyon)", dict(color="#7570B3", lw=1.6, zorder=6)),
         "geo_dark": ("GeoSnap High Gain, Dark", dict(color="#6B6B6B", lw=1.2, ls="-.", zorder=3)),
-        "low_200": ("GeoSnap Low Gain, 200 ms (HIP 25287)", dict(color="#D6247F", lw=2.4, zorder=8)),
-        "low_100": ("GeoSnap Low Gain, 100 ms (HIP 25287)", dict(color="#D6247F", lw=1.4, ls=(0, (5, 1.5)), zorder=8)),
+        "low_200": ("GeoSnap Low Gain, 200 ms (Merak)", dict(color="#D6247F", lw=2.4, zorder=8)),
+        "low_100": ("GeoSnap Low Gain, 100 ms (Merak)", dict(color="#D6247F", lw=1.4, ls=(0, (5, 1.5)), zorder=8)),
         "aq_sky": ("AQUARIUS (Merak)", dict(color="black", lw=2.2, zorder=6)),
         "aq_long": ("AQUARIUS (Six Other Runs)", dict(color="black", lw=1.4, ls="--", zorder=5)),
         "aq_2021": ("AQUARIUS (Test of 2021)", dict(color="black", lw=1.3, ls=":", zorder=5)),

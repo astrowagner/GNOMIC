@@ -111,6 +111,7 @@ def main(work):
     m.flush()
     cfg = dict(nomic=f"{work}/nomic", reduction=f"{work}/red", geosnap_samples=f"{work}/geo/out", out=f"{work}/out", nomic_badpix=f"{work}/nomic_bad.fits",
                aq_sky=["A/skys1"], aq_2021=[], aq_long_least_s=80.0, gapped=["Pauses_UT20261219"],
+               region_mask="", earlier=[], lowgain_calib="", least_pixels=50,
                geosnap_config={k: gc[k] for k in ("badpix", "nods", "split_y", "sets")})
     with open(f"{work}/config.json", "w") as fh:
         json.dump(cfg, fh)
@@ -178,6 +179,27 @@ def main(work):
     with open(f"{work}/out/noise_vs_time_lowgain.csv", newline="") as fh:
         e = [float(q["ratio"]) / np.sqrt(1 + (0.01 * float(q["seconds"])) ** 2 / 2 / (5.5 ** 2 * 0.2 / float(q["seconds"]))) for q in csv.DictReader(fh)]
     check(f"low gain: over prediction {min(e):.3f} to {max(e):.3f}", 0.95 < min(e) and max(e) < 1.05)
+    # the region mask: one strip of the detector drifts strongly in low gain and must not count once it is masked;
+    # with calibration, the ideal is the model noise
+    strip = (lx[:, 0] % 20) < 13
+    v[:, strip] += np.arange(1500)[:, None] * 0.4 * RNG.normal(0, 0.5, strip.sum())
+    np.savez(f"{work}/out/samples_low_00001.npz", v=v.astype(np.float32), t=(np.arange(1500) + 0.5) * 0.4, dt=0.4, coadd=2, quad=np.ones(len(lx), int), lost=0)
+    np.savez(f"{work}/region.npz", full=np.tile((np.arange(2048) % 20 < 13).astype(np.uint8) * 8, (2048, 1)))
+    gain, read = 200.0, 300.0                                # 5.5 ADU per frame at 8000 ADU above zero
+    sig = (5.5 ** 2 - (read / gain) ** 2) * gain
+    np.savez(f"{work}/calib.npz", gain=[gain] * 4, read_noise=[read] * 4, zero=np.full((2048, 2048), 8000 - sig))
+    c3 = {**cfg, "lowgain": {"low": {"label": "", "files": [[1, 2]]}}, "lowgain_stars": []}
+    E = {}
+    for name, extra in (("no mask", {}), ("mask", dict(region_mask=f"{work}/region.npz")),
+                        ("mask, calibrated", dict(region_mask=f"{work}/region.npz", lowgain_calib=f"{work}/calib.npz"))):
+        with open(f"{work}/config4.json", "w") as fh:
+            json.dump({**c3, **extra}, fh)
+        subprocess.run([sys.executable, os.path.join(HERE, "..", "noise_vs_time.py"), "lowgain", "--config", f"{work}/config4.json"], check=True, stdout=subprocess.DEVNULL)
+        with open(f"{work}/out/noise_vs_time_lowgain.csv", newline="") as fh:
+            E[name] = [float(q["ratio"]) / np.sqrt(1 + (0.01 * float(q["seconds"])) ** 2 / 2 / (5.5 ** 2 * 0.2 / float(q["seconds"]))) for q in csv.DictReader(fh)]
+    for name in ("mask", "mask, calibrated"):
+        check(f"region, {name}: over prediction {min(E[name]):.3f} to {max(E[name]):.3f} (without the mask up to {max(E['no mask']):.2f})",
+              0.95 < min(E[name]) and max(E[name]) < 1.05 and max(E["no mask"]) > 1.05)
     return 0 if ok else 1
 
 
