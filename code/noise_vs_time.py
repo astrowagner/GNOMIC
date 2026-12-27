@@ -1184,14 +1184,14 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10) -> 
     fig, (a, b) = plt.subplots(2, 1, figsize=(7.2, 9.0), constrained_layout=True)
     blue, ideal = "#1F5FC4", "#8B1A1A"
     looks = {
-        "geo_single": ("GeoSnap High Gain, Single Frames (Procyon)", dict(color=blue, ls="none", marker="o", ms=2.6, zorder=5)),
-        "geo_nod": ("GeoSnap High Gain, One Nod (Merak)", dict(color=blue, lw=2.2, zorder=6)),
-        "geo_nod_masked": (f"GeoSnap High Gain (Merak), Worst {mask_drawn:g}% Masked", dict(color="#00A6D6", lw=1.6, ls=(0, (3, 1.2)), zorder=7)),
-        "geo_epseri": ("GeoSnap High Gain, One Nod (Eps Eri)", dict(color="#1B9E77", lw=1.6, zorder=6)),
-        "geo_procyon": ("GeoSnap High Gain, One Nod (Procyon)", dict(color="#7570B3", lw=1.6, zorder=6)),
+        "geo_single": ("High Gain, Single Frames (Procyon)", dict(color=blue, ls="none", marker="o", ms=2.6, zorder=5)),
+        "geo_nod": ("GeoSnap High Gain (Merak)", dict(color=blue, lw=2.2, zorder=6)),
+        "geo_nod_masked": (f"Same, Worst {mask_drawn:g}% of Pixels Masked", dict(color="#00A6D6", lw=1.6, ls=(0, (3, 1.2)), zorder=7)),
+        "geo_epseri": ("GeoSnap High Gain (Eps Eri)", dict(color="#1B9E77", lw=1.6, zorder=6)),
+        "geo_procyon": ("GeoSnap High Gain (Procyon)", dict(color="#7570B3", lw=1.6, zorder=6)),
         "geo_dark": ("GeoSnap High Gain, Dark", dict(color="#6B6B6B", lw=1.2, ls="-.", zorder=3)),
-        "low_200": ("GeoSnap Low Gain, One Nod (HIP 25287, 200 ms)", dict(color="#D6247F", lw=2.4, zorder=8)),
-        "low_100": ("GeoSnap Low Gain, One Nod (HIP 25287, 100 ms)", dict(color="#D6247F", lw=1.4, ls=(0, (5, 1.5)), zorder=8)),
+        "low_200": ("GeoSnap Low Gain, 200 ms (HIP 25287)", dict(color="#D6247F", lw=2.4, zorder=8)),
+        "low_100": ("GeoSnap Low Gain, 100 ms (HIP 25287)", dict(color="#D6247F", lw=1.4, ls=(0, (5, 1.5)), zorder=8)),
         "aq_sky": ("AQUARIUS (Merak)", dict(color="black", lw=2.2, zorder=6)),
         "aq_long": ("AQUARIUS (Six Other Runs)", dict(color="black", lw=1.4, ls="--", zorder=5)),
         "aq_2021": ("AQUARIUS (Test of 2021)", dict(color="black", lw=1.3, ls=":", zorder=5)),
@@ -1221,9 +1221,9 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10) -> 
             b.plot(c["frames"] * frame_s, v, zorder=4, **look)
     a.set(title="Total Noise Against Frames", xscale="log", yscale="log", xlim=(0.7, 4.5e4), ylim=(0.13, ref * 1.8),
           xlabel="Number of Frames Averaged", ylabel="Total Noise [DN]")
-    marks = [(180 / FRAME_AQ, "3 min, AQUARIUS"), (180 / 0.012, "3 min, GeoSnap High Gain")]
+    marks = [(180 / FRAME_AQ, "3 min, AQUARIUS"), (180 / 0.012, "3 min, High Gain")]
     if curves.get("low_200"):
-        marks.append((180 / 0.2, "3 min, Low Gain (200 ms)"))
+        marks.append((180 / 0.2, "3 min, Low Gain"))
     for x, text in marks:
         a.axvline(x, color="red", lw=1.5, zorder=2)
         a.text(x * 0.88, ref * 1.55, text, color="#C00000", rotation=90, ha="right", va="top", fontsize=7)
