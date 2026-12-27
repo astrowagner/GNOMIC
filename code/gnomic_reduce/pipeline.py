@@ -188,7 +188,7 @@ def set_aside(out: str, stage: str, log=print) -> str:
     -------
     dest : str
         ``<out>/prev_<UTC>/``, which receives ``work/state_<stage>.json`` of that stage and the
-        later ones and every file at the top of ``out`` except ``run.log``,
+        later ones and every file at the top of ``out`` except ``run.log``, ``run.lock``,
         ``inventory.csv`` and the ``settings_*.json`` files (``nods.csv``, products, tables, figure and MD5SUMS all come
         from the stars stage or later). Nothing is deleted.
     """
@@ -205,11 +205,49 @@ def set_aside(out: str, stage: str, log=print) -> str:
             moved.append(f"work/{os.path.basename(p)}")
     for name in sorted(os.listdir(out)):
         p = os.path.join(out, name)
-        if os.path.isfile(p) and name not in ("run.log", "inventory.csv") and not name.startswith("settings_"):
+        if os.path.isfile(p) and name not in ("run.log", "run.lock", "inventory.csv") and not name.startswith("settings_"):
             os.replace(p, os.path.join(dest, name))
             moved.append(name)
     log(f"redo from {stage}: moved {len(moved)} files to {dest}: {moved}")
     return dest
+
+
+def one_run(out: str):
+    """Hold an output folder for this process.
+
+    Parameters
+    ----------
+    out : str
+        The dataset's output folder.
+
+    Returns
+    -------
+    fh : file object
+        Open ``<out>/run.lock`` with an exclusive ``flock``; the folder is held until it is closed or the process ends,
+        however it ends. The file stays and does no harm.
+
+    Raises
+    ------
+    FileExistsError
+        When another process holds the folder.
+    """
+    import fcntl
+    path = os.path.join(out, "run.lock")
+    fh = open(path, "a+")
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        fh.seek(0)
+        who = fh.read().strip()
+        fh.close()
+        raise FileExistsError(f"{out}: another reduce-gnomic is at work on this dataset ({who or 'process unknown'}); "
+                              "let it finish, or stop it first") from None
+    except OSError:                                   # a file system without locks
+        return fh
+    fh.truncate(0)
+    fh.write(f"process {os.getpid()}, started {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
+    fh.flush()
+    return fh
 
 
 SEED_FILES = ("state_inventory.json", "state_coadd.json", "state_stars.json", "state_angles.json", "aperture_split.json",
@@ -342,6 +380,11 @@ def run(st: Dict, resume: bool = False, stop_after: Optional[str] = None, redo_f
     -------
     summary : dict
         What ``summary.json`` holds (or, with ``stop_after``, the state so far).
+
+    Raises
+    ------
+    FileExistsError
+        When the folder exists without ``resume``, is finished, or is in use by another run (``one_run``).
     """
     out = os.path.join(st["out_root"], st["dataset"] + (st.get("out_suffix") or ""))
     work = os.path.join(out, "work")
@@ -355,6 +398,7 @@ def run(st: Dict, resume: bool = False, stop_after: Optional[str] = None, redo_f
     if redo_from and not resume:
         raise FileExistsError("--redo-from needs --resume (it continues an existing run)")
     os.makedirs(work, exist_ok=True)
+    held = one_run(out)                                # noqa: F841  (released when the run ends)
     log = Log(os.path.join(out, "run.log"))
     log(f"gnomic_reduce {__version__}: {st['dataset']} -> {out}; {st['workers']} workers")
     if seeded:

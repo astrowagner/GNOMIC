@@ -51,6 +51,6 @@ if [[ "${WHAT}" == tpe ]]; then
   MORE=()
   if [[ -d "${OUT:?}/klip_tpe/run_Procyon_UT20261219_all_comb" ]]; then MORE=(--resume); fi
   "${HOME:?}/venvs/gnomic-kliptpe/bin/klip-tpe-gnomic" "${OUT:?}" --tag comb --workers "${WORKERS}" \
-    --n-iter 5000 2500 --n-init 250 --filter-max 63 --use-contrast 2e-3 2e-4 2e-4 1.5e-4 1.5e-4 2.5e-4 ${MORE[@]+"${MORE[@]}"}
+    --n-iter 5000 2500 --n-init 250 --filter-max 63 --use-contrast 1.5e-3 2e-4 1.2e-4 1.4e-4 1.2e-4 2.5e-4 ${MORE[@]+"${MORE[@]}"}
 fi
 echo "done: ${WHAT}"
