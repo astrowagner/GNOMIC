@@ -67,6 +67,34 @@ def measure_fwhm(img: np.ndarray, r_max: int = 60) -> Optional[float]:
     return float(2.0 * (j - 1 + f + 0.5))
 
 
+def star_fwhm(med: np.ndarray, floor: float) -> Optional[float]:
+    """FWHM of the star at the center of a median cut, whatever bad pixels the cut holds.
+
+    Parameters
+    ----------
+    med : ndarray, shape (2 r, 2 r)
+        Median of some of an aperture's cuts.
+    floor : float
+        Smallest width that a star can have, pixels (``star_fwhm_min``).
+
+    Returns
+    -------
+    fwhm : float or None
+        ``measure_fwhm`` of the cut. When that is None or under ``floor``, a bad pixel is brighter than the star: the
+        width is then measured on the 3 x 3 median of the central 120 x 120 px, and is None if still under ``floor``.
+    """
+    f = measure_fwhm(med)
+    if f is None or f < floor:
+        r = med.shape[0] // 2
+        h = min(60, r)
+        c = med[r - h:r + h, r - h:r + h]
+        ok = np.isfinite(c)
+        f = measure_fwhm(np.where(ok, ndimage.median_filter(np.where(ok, c, 0.0), size=3), np.nan), r_max=h)
+        if f is not None and f < floor:
+            f = None
+    return f
+
+
 def reference(radius: int, fwhm: float) -> np.ndarray:
     """Gaussian align reference with its maximum at (radius, radius).
 
@@ -337,8 +365,10 @@ def run_side(side: str, cut_path: str, n_all: int, use: Sequence[int], rows: Seq
         warnings.simplefilter("ignore", RuntimeWarning)
         med = np.nanmedian(np.asarray(mm[np.asarray(use[:min(len(use), 50)])]), axis=0)
     del mm
-    fwhm_m = measure_fwhm(med)
-    fwhm = float(st["fwhm_px"] or fwhm_m or 14.0)
+    fwhm_m = star_fwhm(med, float(st.get("star_fwhm_min") or 0.0))
+    if fwhm_m is None and not st["fwhm_px"]:
+        raise RuntimeError(f"{side}: the star's FWHM cannot be measured in the median of the first coadds; set fwhm_px")
+    fwhm = float(st["fwhm_px"] or fwhm_m)
     log(f"  {side}: FWHM measured {fwhm_m if fwhm_m is None else round(fwhm_m, 2)} px, used {fwhm:.2f} px")
     ref = reference(r, fwhm)
     k = int(st["chunk"])

@@ -51,6 +51,15 @@ def main() -> None:
     assert aperture_good(seq2, st, 300.0)[1][8] == ["ok", "faint"]
     label, _ = nod_positions(seq, [{"offsets": {}, "t_mid_s": float(i)} for i in range(12)], dict(st, nod_min_coadds=2))
     assert label == [-1] * 6 + [0] * 6, label
+    from gnomic_reduce.products import measure_fwhm, star_fwhm
+    y, x = np.mgrid[:400, :400] - 200
+    med = 40 * np.exp(-(x ** 2 + y ** 2) / (2 * (26 / 2.355) ** 2)) + rng.normal(0, 0.5, x.shape)
+    clean = star_fwhm(med, 8.0)
+    assert clean == measure_fwhm(med) and abs(clean - 26) < 1.5, clean
+    med[65, 63], med[205, 203] = 281.0, 90.0
+    med[rng.random(med.shape) < 0.02] = np.nan
+    assert measure_fwhm(med) is None or measure_fwhm(med) < 8
+    assert abs(star_fwhm(med, 8.0) - 26) < 2, star_fwhm(med, 8.0)
     print("ALL OK")
 
 

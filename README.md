@@ -114,6 +114,8 @@ reduce-gnomic EpsEri_UT20261219 --workers 24                                    
 - **Unstable areas:** with `unstable_ratio` (2.5 for the complete Procyon sequence), detector areas whose background-subtracted signal varies by more than that many times the typical rms at the PSF's scale are set to NaN in the cuts (`code/gnomic_reduce/unstable.py`). `--resume --redo-from products --set unstable_ratio=2.5` adds it to a finished reduction.
 - **`--dry-run`:** lists the files and settings.
 
+Merak's wide cuts for KLIP-TPE, on the coadds of the finished reduction: `bash ~/code/GNOMIC/code/run_merak_ut20261225.sh wide 12`, then `tpe 12`.
+
 The complete Procyon sequence, from the bad-pixel mask to KLIP-TPE:
 
 ```
