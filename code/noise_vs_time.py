@@ -28,6 +28,8 @@ Method
   value, so the AQUARIUS ratios are lower limits.
 - **Region mask:** the warm patch, the edges of the field stops and the edge of the field are left out of every GeoSnap curve,
   and every GeoSnap curve is measured one aperture at a time. Pairs of blocks are counted per aperture.
+- **AQUARIUS quadrants:** one quadrant (x half 1, y half 0) is many times noisier than the others in most runs, with less noise
+  in single frames. It is left out, and AQUARIUS is measured one quadrant at a time, as GeoSnap is one aperture at a time.
 - **Low gain:** the pixels are those of the high-gain curves, less the surroundings of the star's positions of that night. The
   ideal is the photon and read noise from gains, read noise and zero levels measured on sky (``lowgain_calib.py``), as in high
   gain. Without that file it is the measured noise of neighboring images, a lower limit for the ratios, as for AQUARIUS.
@@ -93,6 +95,7 @@ CONFIG: Dict = {
     "aq_long_max_frames": 6600,
     "aq_most_jumps": 5,
     "aq_npix": 8000,
+    "aq_bad_quadrants": [[1, 0]],
     "mask_percent": [0, 10],
     "mask_drawn": 10,
     "lowgain_data": nvf.ROOT + "/data/UT20261227/raw/GNOMIC_UT20261227_{:05d}.fits",
@@ -415,7 +418,8 @@ def read_nomic(cfg: Dict, out: str, name: str, paths: Sequence[str], workers: in
     Returns
     -------
     runs : list of dict
-        ``v`` (shape (n, npix), ADU), ``t`` (mid-frame time, s), ``frames`` (per image, 1), ``dt`` (s), ``name``. Runs shorter
+        ``v`` (shape (n, npix), ADU), ``t`` (mid-frame time, s), ``px`` (flat pixel indices of the 512 x 512 frame), ``frames``
+        (per image, 1), ``dt`` (s), ``name``. Runs shorter
         than 60 s, dark ones and ones without enough pixels are left out.
     """
     p = found(cfg, out, f"samples_{name}.npz")
@@ -452,7 +456,7 @@ def read_nomic(cfg: Dict, out: str, name: str, paths: Sequence[str], workers: in
             np.savez(fh, n=m, **keep)
         os.replace(p + ".part", p)
     z = np.load(p)
-    return [dict(v=z[f"v{k}"], t=z[f"t{k}"], frames=1, dt=FRAME_AQ, name=f"{name}: {z[f'f{k}'][0]} to {z[f'f{k}'][1]}") for k in range(int(z["n"]))]
+    return [dict(v=z[f"v{k}"], t=z[f"t{k}"], px=z[f"px{k}"], frames=1, dt=FRAME_AQ, name=f"{name}: {z[f'f{k}'][0]} to {z[f'f{k}'][1]}") for k in range(int(z["n"]))]
 
 
 def read_gapped(cfg: Dict, out: str, name: str, pix: Dict) -> List[Dict]:
@@ -591,6 +595,32 @@ def apertures(cfg: Dict, runs: Sequence[Dict]) -> List[Dict]:
             if side.sum() >= cfg["least_pixels"]:
                 cut = {k: q[side] for k, q in r.items() if isinstance(q, np.ndarray) and k != "t" and q.shape == side.shape}
                 parts.append({**r, **cut, "v": r["v"][:, side], "name": f"{r['name']}, {name} aperture"})
+    return parts
+
+
+def quadrants(cfg: Dict, runs: Sequence[Dict]) -> List[Dict]:
+    """Split AQUARIUS runs into one run per detector quadrant, without the bad ones.
+
+    Parameters
+    ----------
+    cfg : dict
+        ``aq_bad_quadrants`` (quadrants to leave out, as [x half, y half], 0 or 1 each) and ``least_pixels``.
+    runs : sequence of dict
+        From ``read_nomic``.
+
+    Returns
+    -------
+    parts : list of dict
+        Runs with the pixels of one quadrant each.
+    """
+    parts = []
+    for r in runs:
+        y, x = np.divmod(r["px"], 512)
+        for i in (0, 1):
+            for j in (0, 1):
+                k = (x // 256 == i) & (y // 256 == j)
+                if [i, j] not in cfg["aq_bad_quadrants"] and k.sum() >= cfg["least_pixels"]:
+                    parts.append({**r, "v": r["v"][:, k], "px": r["px"][k], "name": f"{r['name']}, quadrant x{i} y{j}"})
     return parts
 
 
@@ -899,11 +929,14 @@ def measure(cfg: Dict, out: str, workers: int, geosnap: bool = True) -> Tuple[Di
     else:
         print("nomic_runs.csv is missing: run 'find' for more long AQUARIUS runs", flush=True)
     if sky_runs:
+        sky_runs = quadrants(cfg, sky_runs)
         add("aq_sky", "AQUARIUS (Merak, 2024)", sky_runs, FRAME_AQ, aq)
     if long_runs:
+        long_runs = quadrants(cfg, long_runs)
         add("aq_long", "AQUARIUS (Other Long Runs)", long_runs, FRAME_AQ, aq)
     old = [r for n in cfg["aq_2021"] for r in folder(n)]
     if old:
+        old = quadrants(cfg, old)
         add("aq_2021", "AQUARIUS (Test of UT 2021 Mar 1)", old, FRAME_AQ, aq)
     for r in sky_runs + long_runs + old:
         each.append(dict(name=r["name"], rows=r.get("own", [])))
