@@ -138,7 +138,14 @@ def main(work):
     n_sky = sorted(int(q["images"]) for q in used if q["kind"] == "aq_sky")
     check(f"gap, quadrants: runs of {n_sky} frames (three quadrants of one run; the 300 frames after it last under 60 s)", n_sky == [600] * 3)
     sys.path.insert(0, os.path.join(HERE, ".."))
-    from noise_vs_time import fixed_sets, typical
+    from noise_vs_time import fixed_sets, time_curve, typical
+    # files of four images and 15 s of pause, with a drift per pixel: halves of one file must not pass for blocks 5 to 15 s apart
+    t = (np.arange(4) * 1.2 + np.arange(30)[:, None] * 19.8).ravel()
+    drift = RNG.normal(0, 0.1, 4000)
+    c = time_curve(dict(v=1000 + drift * t[:, None] + RNG.normal(0, 0.1, (len(t), 4000)), t=t, frames=100, dt=1.2), 1.0, 0.012, [1.2, 2.4, 3.6, 4.8, 7.2, 9.6, 12.0, 20.4, 60.0, 120.0])
+    q = {r["seconds"]: float(np.sqrt(np.mean(r["sq"]) / (0.005 * r["seconds"] ** 2 + 0.012 / r["seconds"]))) for r in c}
+    check(f"pauses, short blocks: lengths {sorted(q)}, over prediction {min(q.values()):.3f} to {max(q.values()):.3f}",
+          not {4.8, 7.2, 9.6, 12.0} & set(q) and {2.4, 20.4, 60.0} <= set(q) and 0.9 < min(q.values()) and max(q.values()) < 1.1)
     # three short noisy runs and a long quiet one, all with noise that only rises: the joint mean drops, the fixed sets must not
     toy = [dict(number=i, whole=str(i), seconds=T, frames=T, ratio=(1 if i == 3 else 3) * T ** 0.3, pairs=max(int((400 if i == 3 else 130) / T) - 1, 1))
            for i in range(4) for T in (10, 20, 60, 120, 180) if T <= (200 if i == 3 else 65)]

@@ -61,8 +61,8 @@ noise_vs_time_fixed.csv
     The curves that are drawn: the same runs with the same weights at every block length (``fixed_sets``). In
     noise_vs_time.csv and the tables like it, the runs change along a curve, which can put steps into it.
 noise_vs_time.png, noise_two_panels.png, noise_two_panels_simple.png, aquarius_runs.png
-    Noise over ideal against time; the same below the noise in DN against the number of frames; that with six curves
-    only; each AQUARIUS run by itself.
+    Noise over ideal against time; the same below the noise in DN against the number of frames; that with few
+    curves; each AQUARIUS run by itself.
 """
 from __future__ import annotations
 
@@ -125,6 +125,7 @@ FRAME_AQ = 0.109838                       # NOMIC ACQTIME of the standard mode (
 CARDS = ("DATE-OBS", "TIME-OBS", "OBJNAME", "LOFFSETX", "LOFFSETY", "ROFFSETX", "ROFFSETY", "ACQTIME", "NCOADDS", "DETMODE",
          "NAXIS1", "NOMICFW1", "NOMICFW2", "LBT_ALT", "LLOOPON", "RLOOPON")
 REPORT_S = (2.4, 10, 20, 30, 60, 120, 180)
+APART = 0.2                               # two blocks count when their mean times differ by the block length within this fraction
 MIN_PAIRS = 3                             # independent pairs of blocks a drawn point needs
 LONG_FROM_S = 5.0                         # the curves of the longest runs alone are drawn from here on, s
 
@@ -671,6 +672,12 @@ def time_curve(run: Dict, one: float, frame_s: float, times: Sequence[float]) ->
         Per block length: ``seconds``, ``sq`` (squared noise with every frame read, ADU^2, per pair), ``sq_std`` (the same from clipped
         standard deviations), ``sq_all`` (from plain ones, outliers included), ``raw_sq`` (as measured) and ``pairs`` (pairs that do
         not overlap).
+
+    Notes
+    -----
+    With pauses, the images of two neighboring blocks can lie much closer together than the blocks (two halves of one file) or
+    farther apart. Pairs whose mean times do not differ by the block length within ``APART`` are left out, so lengths between
+    those of a file and of a file with its pause have no value.
     """
     v, t, dt_i = run["v"], run["t"], run["dt"]
     t0, t1 = t[0] - 0.5 * dt_i, t[-1] + 0.5 * dt_i
@@ -689,8 +696,9 @@ def time_curve(run: Dict, one: float, frame_s: float, times: Sequence[float]) ->
             n = np.diff(k)
             full = n * dt_i >= 0.6 * min(fill, 1.0) * T
             m = [(cs[b] - cs[a]) / (b - a) if q else None for a, b, q in zip(k[:-1], k[1:], full)]
+            mid = [t[a:b].mean() if q else np.nan for a, b, q in zip(k[:-1], k[1:], full)]
             for j in range(len(m) - 1):
-                if m[j] is None or m[j + 1] is None:
+                if m[j] is None or m[j + 1] is None or abs(mid[j + 1] - mid[j] - T) > APART * T:
                     continue
                 d = (m[j + 1] - m[j])[None]
                 s = nvf.robust(d)
@@ -1432,8 +1440,8 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, sim
     mask_drawn : float, default 10
         Percentage of pixels left out of ``geo_nod_masked``, for the legend.
     simple : bool, default False
-        Whether to draw only the ideal, the sqrt(N) scaling, the expected GeoSnap curve, AQUARIUS in 2021 and the longest runs
-        of GeoSnap in high gain (Procyon) and low gain (Merak).
+        Whether to draw only the ideal, the sqrt(N) scaling, the expected GeoSnap curve, AQUARIUS in 2021, the longest runs
+        of GeoSnap in high gain (Procyon) and low gain (Merak), and the darks in high gain.
 
     Notes
     -----
@@ -1467,6 +1475,7 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, sim
             "aq_2021": ("AQUARIUS (2021)", dict(color="black", lw=2.0, zorder=6)),
             "geo_procyon": ("GeoSnap High Gain (Procyon)", dict(color=blue, lw=2.0, zorder=7)),
             "low_200": ("GeoSnap Low Gain (Merak)", dict(color="#D6247F", lw=2.0, zorder=8)),
+            "geo_dark": ("GeoSnap High Gain, Dark", dict(color="#6B6B6B", lw=1.6, ls="-.", zorder=3)),
         }
     n = np.array([1.0, 3e4])
     a.plot(n, ref / np.sqrt(n), color=ideal, lw=1.6, label="Poisson + Read Noise (Ideal)", zorder=4)
