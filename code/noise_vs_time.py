@@ -920,7 +920,7 @@ def measure(cfg: Dict, out: str, workers: int, geosnap: bool = True) -> Tuple[Di
                     kinds.setdefault(q["kind"], dict(label=b["label"], rows=[], runs=b["runs"], frame_s=b["frame_s"]))["rows"].append(
                         {c: float(v) for c, v in q.items() if c != "kind"})
         with open(os.path.join(out, "runs_measured.csv"), newline="") as fh:
-            used += [q for q in csv.DictReader(fh) if q["kind"].startswith("geo")]
+            used += [{"kept": 1, **q} for q in csv.DictReader(fh) if q["kind"].startswith("geo")]
     aq = lambda r: chop_noise(r["v"])
     each: List[Dict] = []
     done = set()
@@ -978,7 +978,7 @@ def measure(cfg: Dict, out: str, workers: int, geosnap: bool = True) -> Tuple[Di
         for k, rows in curves.items():
             w.writerows([dict(kind=k, **r) for r in rows])
     with open(os.path.join(out, "runs_measured.csv"), "w", newline="") as fh:
-        w = csv.DictWriter(fh, list(used[0]))
+        w = csv.DictWriter(fh, ["kind", "run", "images", "seconds", "pixels", "one_frame_adu", "ratio_near_60s", "at_s", "kept"])
         w.writeheader()
         w.writerows(used)
     with open(os.path.join(out, "summary.json"), "w") as fh:

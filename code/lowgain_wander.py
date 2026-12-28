@@ -17,6 +17,7 @@ positions (see lowgain_bin.py).
 """
 import os
 import sys
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -49,16 +50,18 @@ def main(raw, positions, first, last, prefix):
         h, c = read(path)
         if len(c) < 2 or c.shape[1:] != good.shape:
             return None
-        return k, settled(h), h.get("NOD_SX", "") + h.get("NOD_DX", ""), (c.sum(0, dtype=np.int32) / len(c) * float(h["BSCALE"]) + float(h["BZERO"])).astype(np.float32)
+        every[k - first] = (c.sum(0, dtype=np.int32) / len(c) * float(h["BSCALE"]) + float(h["BZERO"])).astype(np.float32)
+        return k, settled(h), h.get("NOD_SX", "") + h.get("NOD_DX", "")
 
+    # on disk, since 1,652 images of 1500 x 1500 px are 15 GB; the file has no name and is gone when the script ends
+    every = np.memmap(tempfile.TemporaryFile(), np.float32, "w+", shape=(last - first + 1, ny, ny))
     with ThreadPoolExecutor(4) as ex:
         r = [x for x in ex.map(one, range(first, last + 1)) if x]
     num, lock, sx = (np.array([x[i] for x in r]) for i in range(3))
-    img = np.array([x[3] for x in r])
-    del r
+    at = num - first
     y, x = np.mgrid[:ny, :ny]
     quad = np.where(y >= 859, np.where(x >= 724, 1, 5), np.where(x >= 724, 2, 6))
-    lev = img[num <= 526].mean(0)
+    lev = np.mean([every[j] for j in at[num <= 526]], 0)
     lit = good & (lev > 5000) & (lev < 11000)
 
     def clean(d):
@@ -77,7 +80,7 @@ def main(raw, positions, first, last, prefix):
         runs = np.split(idx, np.flatnonzero((np.diff(num[idx]) != 1) | (sx[idx][1:] != sx[idx][:-1])) + 1)
         v, m = np.zeros((ny, ny)), 0
         for q in runs:
-            b = [img[q[j:j + 15]].mean(0) for j in range(0, len(q) - 14, 15)]
+            b = [every[at[q[j:j + 15]]].mean(0) for j in range(0, len(q) - 14, 15)]
             for a, c in zip(b, b[1:]):
                 v += np.nan_to_num(clean(c - a)**2)
                 m += 1
@@ -97,7 +100,7 @@ def main(raw, positions, first, last, prefix):
     for name, g in masks.items():
         cnt = g[:n * F, :n * F].reshape(n, F, n, F).sum((1, 3)).astype(np.float32)
         with np.errstate(all="ignore"):
-            out = np.array([np.where(cnt >= 3, (s * g)[:n * F, :n * F].reshape(n, F, n, F).sum((1, 3)) / cnt, np.nan) for s in img], np.float32)
+            out = np.array([np.where(cnt >= 3, (s * g)[:n * F, :n * F].reshape(n, F, n, F).sum((1, 3)) / cnt, np.nan) for s in (every[j] for j in at)], np.float32)
         np.savez("%s_%s.npz" % (prefix, name), num=num, img=out, cnt=cnt)
     np.savez(prefix + "_map.npz", **maps)
     print("saved")
