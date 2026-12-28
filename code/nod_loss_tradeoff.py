@@ -234,7 +234,8 @@ def plot(out: str) -> None:
 
     Notes
     -----
-    Both panels are for low gain, spatially filtered, in shades of the pink that low gain has in ``noise_vs_time.py``. The upper one subtracts the mean of both neighbors. Lines are thin and
+    Both panels are for low gain, spatially filtered. The lower one uses no blue or pink, which stand for high and low gain
+    in the figure of ``noise_vs_time.py``. The upper one subtracts the mean of both neighbors. Lines are thin and
     dotted where fewer than ``noise_vs_time.MIN_PAIRS`` differences are independent. The points (``REAL_NODS``) are for the
     fitted brightness of a source and not for single pixels; about 40 s were lost per nod in both of their nod times.
     """
@@ -245,11 +246,11 @@ def plot(out: str) -> None:
     fig, (a, b) = plt.subplots(2, 1, figsize=(7.2, 8.0), constrained_layout=True)
     red = dict(color="red", lw=1.5, ls=(0, (5, 3)), zorder=2)
     lost = (13, 38, 60, 90, 120)
-    pinks = ("#F07FB6", "#D6247F", "#A3155E", "#6E0B3E", "#35041D")
+    viridis = plt.get_cmap("viridis")
     for i, L in enumerate(lost):
         q = sorted((r for r in rows if r["method"] == "both" and r["lost_s"] == L and r["settled_s"] <= 180), key=lambda r: r["settled_s"])
         T, v, k = (np.array([r[c] for r in q]) for c in ("settled_s", "at_clock", "independent"))
-        color = pinks[i]
+        color = viridis(0.85 * i / (len(lost) - 1))
         firm = k >= nvt.MIN_PAIRS
         m = int(firm.sum())
         a.plot(T[:m], v[:m], color=color, lw=2, zorder=4)
@@ -265,7 +266,7 @@ def plot(out: str) -> None:
     a.text(174, 4.0, "3 min", color="#C00000", rotation=90, ha="right", va="top", fontsize=7)
     a.set(title="Low Gain, Spatially Filtered, Loss of Time Included", xlabel="Settled Time per Nod [s]", ylabel="Noise at Equal Clock Time / Ideal",
           xlim=(0, 250), ylim=(1, 4.2))
-    for T, color in ((60, "#5E0B35"), (180, "#D6247F")):
+    for T, color in ((60, viridis(0.62)), (180, viridis(0.0))):
         for method, lw in (("both", 2.6), ("pair", 1.0)):
             L = sorted({r["lost_s"] for r in rows if r["method"] == method and r["settled_s"] == T and 0 <= r["lost_s"] <= 150})
             best = [min(r["at_clock"] for r in rows if r["method"] == method and r["lost_s"] == q) for q in L]
@@ -282,9 +283,9 @@ def plot(out: str) -> None:
     b.text(14.5, 52.5, "AO, One Side:\n13 s", color=gray, fontsize=7, ha="left", va="top")
     b.text(35, 47.5, "AO, Both in Turn:\n36 to 40 s", color=gray, fontsize=7, ha="right", va="top")
     for x in MEASURED_S["phase"]:
-        b.axvline(x, color="#00868B", lw=1.4, ls=(0, (5, 3)), zorder=2)
-    b.annotate("", xy=(MEASURED_S["phase"][1], 42.5), xytext=(MEASURED_S["phase"][0], 42.5), arrowprops=dict(arrowstyle="<->", color="#00868B", lw=1.2, shrinkA=0, shrinkB=0))
-    b.text(sum(MEASURED_S["phase"]) / 2, 41.8, "AO and Phase Loop, Two Returns: 50 and 134 s", color="#006B6F", fontsize=7, ha="center", va="top")
+        b.axvline(x, color=gray, lw=1.4, ls=(0, (5, 3)), zorder=2)
+    b.annotate("", xy=(MEASURED_S["phase"][1], 42.5), xytext=(MEASURED_S["phase"][0], 42.5), arrowprops=dict(arrowstyle="<->", color=gray, lw=1.2, shrinkA=0, shrinkB=0))
+    b.text(sum(MEASURED_S["phase"]) / 2, 41.8, "AO and Phase Loop, Two Returns: 50 and 134 s", color=gray, fontsize=7, ha="center", va="top")
     b.set(title="Cost of 60 s and 3-Minute Nods", xlabel="Time Lost per Nod [s]", ylabel="Extra Noise Over the Best Nod Time [%]", xlim=(0, 150), ylim=(0, 55))
     for ax, letter in ((a, "a"), (b, "b")):
         ax.minorticks_on()
