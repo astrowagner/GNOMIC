@@ -1489,8 +1489,9 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, sim
 
     Notes
     -----
-    Every curve is in both panels. The expected GeoSnap curve is put at 12 ms per frame in the lower one; the frame time it
-    was calculated for is not known. In the upper panel every curve is scaled to Merak's ideal
+    The curves are in both panels, except that the simplified figure has the darks in the upper one only: the ideal
+    of the lower one holds the photon noise of the sky, which darks do not have. The MIRAC curve is put at 100 ms per frame
+    (Ertel et al. 2022, Proc. SPIE 12183, 1218302, Figure 5). In the upper panel every curve is scaled to Merak's ideal
     noise of one GeoSnap frame, as in the original figure.
     Every line keeps the same runs over its whole length; thin lines are the runs of a kind that reach 3 minutes.
     Points with fewer than ``MIN_PAIRS`` independent pairs are not drawn. A dotted line bridges lengths without a value.
@@ -1535,7 +1536,11 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, sim
                 continue
             t, f, v = (np.array([q[c] for q in r]) for c in ("seconds", "frames", "ratio"))
             thin = {} if part == "main" or simple else {"lw": 1.0, "zorder": look["zorder"] - 0.5}
-            for ax, u, w, name in ((b, t, v, label if part == "main" or simple else None), (a, f, v * ref / np.sqrt(f), None)):
+            both = ((b, t, v, label if part == "main" or simple else None), (a, f, v * ref / np.sqrt(f), None))
+            if simple and k == "geo_dark":                 # over the sky's ideal it would mean nothing; the label stays in the legend
+                b.plot([], [], label=label, **look)
+                both = both[1:]
+            for ax, u, w, name in both:
                 cut = np.flatnonzero(t[1:] > 3 * t[:-1]) + 1
                 ax.plot(np.insert(u, cut, np.nan), np.insert(w, cut, np.nan), label=name, **{**look, **thin})
                 for i in cut:                         # no blocks of these lengths (pauses between files)
@@ -1544,7 +1549,7 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, sim
     if not simple:
         b.plot([], [], color="black", lw=1.0, label="Thin: Longest Runs Alone")
     for name, label, look, frame_s in (("aquarius_trace.csv", "AQUARIUS, Original Figure", dict(color="#B8860B", lw=1.3), FRAME_AQ),
-                                       ("geosnap_expected_trace.csv", "GeoSnap (MIRAC), Original Figure", dict(color="#E07B39", lw=1.5), 0.012)):
+                                       ("geosnap_expected_trace.csv", "GeoSnap (MIRAC), Original Figure", dict(color="#E07B39", lw=1.5), 0.1)):
         p = os.path.join(samples, name)
         if simple:
             label, look = ("AQUARIUS (2021)", {**look, "lw": 2.0, "color": "black"}) if name.startswith("aquarius") else ("GeoSnap (MIRAC)", {**look, "lw": 2.0})

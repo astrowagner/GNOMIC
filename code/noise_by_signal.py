@@ -4,6 +4,7 @@
 Usage
 -----
     python3 noise_by_signal.py --out DIR [--config FILE.json]
+    python3 noise_by_signal.py --out DIR --plot         (draws from the table there)
 
 Three sets of images are compared: a long run on sky in high gain, darks in high gain and a stare in low gain. For every good
 pixel, means of neighboring blocks are subtracted from each other (over sqrt(2)), and the median of a small tile is taken out, so
@@ -15,6 +16,8 @@ Output
 noise_by_signal.csv
     ``set``, ``pixels`` (how they were chosen), ``level_adu`` (median signal over the dark, of the same pixels on sky), ``frames``
     and ``seconds`` per block, ``pairs``, ``npix``, ``noise_adu`` (all), ``white_adu`` and ``slow_adu``.
+noise_by_signal.png
+    Slow noise at 60 s against signal, on sky and in the dark, and against frames in both gains.
 """
 from __future__ import annotations
 
@@ -185,6 +188,46 @@ def table(name: str, m: np.ndarray, white: np.ndarray, groups: Dict[str, np.ndar
     return rows
 
 
+def figure(out: str) -> None:
+    """Draw ``noise_by_signal.png`` from the table in ``out``.
+
+    Parameters
+    ----------
+    out : str
+        Folder of ``noise_by_signal.csv``; the figure is written there.
+    """
+    from gnomic_reduce.figures import style
+    plt = style()
+    with open(os.path.join(out, "noise_by_signal.csv"), newline="") as fh:
+        L = [{**q, **{k: float(q[k]) for k in ("level_adu", "frames", "seconds", "white_adu", "slow_adu", "pairs")}} for q in csv.DictReader(fh)]
+    fig, (a, b) = plt.subplots(1, 2, figsize=(7.2, 3.9), constrained_layout=True)
+    blue, pink, gray = "#1F5FC4", "#D6247F", "#6B6B6B"
+    for name, label, look in (("high_dark", "Same Pixels in the Dark", dict(color=gray, marker="s", ls="-.")), ("high_sky", "On Sky (Merak)", dict(color=blue, marker="o"))):
+        q = [r for r in L if r["set"] == name and r["seconds"] == 60]
+        a.plot([r["level_adu"] for r in q], [r["slow_adu"] for r in q], label=label, ms=5, **look)
+    a.set(xlabel="Signal on Sky [DN]", ylabel="Slow Noise per Pixel at 60 s [DN]", ylim=(0, 1.15), title="Light Lowers the Detector's 1/f Noise")
+    top = [r["pixels"] for r in L if r["set"] == "high_sky"][-1]
+    for name, px, label, look in (("high_dark", top, "High Gain, Dark", dict(color=gray, ls="-.")), ("high_sky", top, "High Gain, Sky", dict(color=blue)), ("low_sky", "lit", "Low Gain, Sky", dict(color=pink))):
+        q = [r for r in L if r["set"] == name and r["pixels"] == px and r["pairs"] >= 3]
+        # where the white noise is over three times the slow noise, their difference is not known well enough
+        q = [r for r in q if r["slow_adu"] > r["white_adu"] / 3]
+        b.plot([r["frames"] for r in q], [r["slow_adu"] for r in q], label=label, lw=2, **look)
+    for name, px, col, lab in (("high_sky", top, blue, "High Gain, White Noise"), ("low_sky", "lit", pink, "Low Gain, White Noise")):
+        r = next(r for r in L if r["set"] == name and r["pixels"] == px)
+        n = np.geomspace(60, 12000, 50)
+        b.plot(n, r["white_adu"] * np.sqrt(r["frames"] / n), color=col, ls=":", lw=1.3, label=lab)
+    b.set(xscale="log", yscale="log", xlim=(60, 12000), ylim=(0.18, 4), xlabel="Number of Frames Averaged", ylabel="Noise per Pixel [DN]", title="White Noise Sets Where 1/f Takes Over")
+    b.set_yticks([0.2, 0.5, 1, 2, 4], ["0.2", "0.5", "1", "2", "4"])
+    b.set_xticks([100, 1000, 10000], ["100", "1k", "10k"])
+    a.legend(loc="upper center", bbox_to_anchor=(0.5, -0.2), frameon=False, ncol=1)
+    b.legend(loc="upper center", bbox_to_anchor=(0.5, -0.2), frameon=False, ncol=2, columnspacing=1.0)
+    for ax in (a, b):
+        for q in ax.spines.values():
+            q.set_visible(True)
+    fig.savefig(os.path.join(out, "noise_by_signal.png"), dpi=300)
+    plt.close(fig)
+
+
 def main(argv: Sequence[str]) -> int:
     """Measure the three sets and write the table.
 
@@ -202,7 +245,11 @@ def main(argv: Sequence[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--out", required=True)
     ap.add_argument("--config")
+    ap.add_argument("--plot", action="store_true", help="only draw the figure from the table in --out")
     a = ap.parse_args(argv)
+    if a.plot:
+        figure(a.out)
+        return 0
     cfg = dict(CONFIG)
     if a.config:
         with open(a.config) as fh:
@@ -244,6 +291,7 @@ def main(argv: Sequence[str]) -> int:
         w.writerows(rows)
     for r in rows:
         print(r)
+    figure(a.out)
     return 0
 
 
