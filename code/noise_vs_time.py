@@ -55,6 +55,11 @@ noise_vs_time_masked.csv
     From ``masked``: Merak's nods and the darks for each percentage of pixels left out.
 noise_vs_time_lowgain.csv, lowgain_runs.csv
     From ``lowgain``: the curves in low gain, as in noise_vs_time.csv, and every run with its jumps.
+run_curves.csv, run_curves_masked.csv, run_curves_lowgain.csv
+    The curve of each run by itself.
+noise_vs_time_fixed.csv
+    The curves that are drawn: the same runs with the same weights at every block length (``fixed_sets``). In
+    noise_vs_time.csv and the tables like it, the runs change along a curve, which can put steps into it.
 noise_vs_time.png, noise_two_panels.png, aquarius_runs.png
     Noise over ideal against time; the same below the noise in DN against the number of frames; each AQUARIUS run
     by itself.
@@ -120,7 +125,8 @@ FRAME_AQ = 0.109838                       # NOMIC ACQTIME of the standard mode (
 CARDS = ("DATE-OBS", "TIME-OBS", "OBJNAME", "LOFFSETX", "LOFFSETY", "ROFFSETX", "ROFFSETY", "ACQTIME", "NCOADDS", "DETMODE",
          "NAXIS1", "NOMICFW1", "NOMICFW2", "LBT_ALT", "LLOOPON", "RLOOPON")
 REPORT_S = (2.4, 10, 20, 30, 60, 120, 180)
-MIN_PAIRS = 3
+MIN_PAIRS = 2                             # independent pairs of blocks a drawn point needs
+LONG_FROM_S = 5.0                         # the curves of the longest runs alone are drawn from here on, s
 
 
 def cards(path: str) -> Dict[str, str]:
@@ -593,11 +599,11 @@ def apertures(cfg: Dict, runs: Sequence[Dict]) -> List[Dict]:
         The runs of the lower and the upper aperture, with every array of npix values cut to match.
     """
     parts = []
-    for r in runs:
+    for i, r in enumerate(runs):
         for name, side in (("lower", ~r["upper"]), ("upper", r["upper"])):
             if side.sum() >= cfg["least_pixels"]:
                 cut = {k: q[side] for k, q in r.items() if isinstance(q, np.ndarray) and k != "t" and q.shape == side.shape}
-                parts.append({**r, **cut, "v": r["v"][:, side], "name": f"{r['name']}, {name} aperture"})
+                parts.append({**r, **cut, "v": r["v"][:, side], "name": f"{r['name']}, {name} aperture", "whole": f"{i} {r['name']}"})
     return parts
 
 
@@ -635,13 +641,13 @@ def quadrants(cfg: Dict, runs: Sequence[Dict]) -> List[Dict]:
         Runs with the pixels of one quadrant each.
     """
     parts = []
-    for r in runs:
+    for n, r in enumerate(runs):
         y, x = np.divmod(r["px"], 512)
         for i in (0, 1):
             for j in (0, 1):
                 k = (x // 256 == i) & (y // 256 == j)
                 if [i, j] not in cfg["aq_bad_quadrants"] and k.sum() >= cfg["least_pixels"]:
-                    parts.append({**r, "v": r["v"][:, k], "px": r["px"][k], "name": f"{r['name']}, quadrant x{i} y{j}"})
+                    parts.append({**r, "v": r["v"][:, k], "px": r["px"][k], "name": f"{r['name']}, quadrant x{i} y{j}", "whole": f"{n} {r['name']}"})
     return parts
 
 
@@ -735,6 +741,83 @@ def combine(curves: Sequence[Tuple[List[Dict], float]], frame_s: float) -> List[
         out.append(dict(seconds=T, frames=T / frame_s, ratio=root(num / wt), p16=root(lo), p84=root(hi), ratio_std=root(nus / wt),
                         ratio_all=root(nua / wt), pairs=wt, runs=runs))
     return out
+
+
+def run_rows(kind: str, runs: Sequence[Tuple[str, str, List[Dict]]]) -> List[Dict]:
+    """Rows of a table with the curve of each run.
+
+    Parameters
+    ----------
+    kind : str
+        Curve that the runs belong to.
+    runs : sequence of tuple
+        Per run: name, name of the exposure sequence it is a part of (the same for its apertures or quadrants), and its rows of
+        ``combine``.
+
+    Returns
+    -------
+    rows : list of dict
+        ``kind``, ``number`` (of the run in its curve), ``run``, ``whole``, ``seconds``, ``frames``, ``ratio`` and ``pairs``.
+    """
+    return [dict(kind=kind, number=i, run=name, whole=whole, **{c: q[c] for c in ("seconds", "frames", "ratio", "pairs")})
+            for i, (name, whole, own) in enumerate(runs) for q in own]
+
+
+def write_rows(path: str, rows: Sequence[Dict]) -> None:
+    """Write ``rows`` (with the same keys) to the CSV file ``path``."""
+    with open(path, "w", newline="") as fh:
+        w = csv.DictWriter(fh, list(rows[0]))
+        w.writeheader()
+        w.writerows(rows)
+
+
+def fixed_sets(rows: Sequence[Dict]) -> Dict[str, List[Dict]]:
+    """Join runs into curves in which the same runs count at every block length.
+
+    Blocks of a given length fit only into runs of at least twice that length. A mean over all runs that hold a block
+    therefore changes its runs along the curve, and steps where noisier or quieter runs end.
+
+    Parameters
+    ----------
+    rows : sequence of dict
+        Rows of ``run_rows`` of one kind.
+
+    Returns
+    -------
+    curves : dict of list of dict
+        ``main``: the runs that reach the longest block that at least half of all runs reach. ``long``: the runs that reach
+        3 minutes, where the main curve does not (else empty). Per block length: ``seconds``, ``frames``, ``ratio`` (quadratic mean,
+        each run weighted by its pairs at the shortest length), ``pairs``, ``runs`` and ``independent`` (pairs of one aperture or
+        quadrant only, summed over the exposure sequences).
+
+    Notes
+    -----
+    A block length is kept if at least 90% of the runs of the set have it (pauses can leave a run without pairs).
+    """
+    each: Dict[int, Dict[float, Dict]] = {}
+    for q in rows:
+        each.setdefault(int(q["number"]), {})[float(q["seconds"])] = q
+    if not each:
+        return {"main": [], "long": []}
+    ends = np.array([max(r) for r in each.values()])
+
+    def join(least: float) -> List[Dict]:
+        """Curve of the runs that reach ``least`` seconds."""
+        use = [r for r, e in zip(each.values(), ends) if e >= least * 0.999]
+        weight = [float(r[min(r)]["pairs"]) for r in use]
+        wholes = len({next(iter(r.values()))["whole"] for r in use})
+        out = []
+        for T in sorted({t for r in use for t in r}):
+            has = [(w, r[T]) for w, r in zip(weight, use) if T in r]
+            if len(has) < 0.9 * len(use):
+                continue
+            pairs = sum(float(q["pairs"]) for _, q in has)
+            out.append(dict(seconds=T, frames=float(has[0][1]["frames"]), ratio=float(np.sqrt(sum(w * float(q["ratio"]) ** 2 for w, q in has) / sum(w for w, _ in has))),
+                            pairs=int(pairs), runs=len(has), independent=round(pairs * wholes / len(use), 1)))
+        return out
+
+    end = max(T for T in {t for r in each.values() for t in r} if (ends >= T * 0.999).mean() >= 0.5)
+    return {"main": join(end), "long": join(180 * 0.98) if end < 180 * 0.98 and (ends >= 180 * 0.98).any() else []}
 
 
 def grid(dt_i: float, longest: float) -> List[float]:
@@ -859,6 +942,7 @@ def measure(cfg: Dict, out: str, workers: int, geosnap: bool = True) -> Tuple[Di
     """
     kinds: Dict[str, Dict] = {}
     used: List[Dict] = []
+    each_run: List[Dict] = []
 
     def add(kind: str, label: str, runs: List[Dict], frame_s: float, ideal_of) -> None:
         """Measure ``runs`` and keep their joint curve as ``kind``; ``ideal_of`` gives a run's ideal noise of one frame."""
@@ -882,6 +966,8 @@ def measure(cfg: Dict, out: str, workers: int, geosnap: bool = True) -> Tuple[Di
                 if not k:
                     print(f"left out of {kind}, over {cfg['outlier']:g} times the median: {q['run']}, {q['ratio_near_60s']} x ideal", flush=True)
             cs = [c for c, k in zip(cs, keep) if k]
+            each_run.extend(run_rows(kind, [(r["name"], r.get("whole", r["name"].replace(" SX ", " ").replace(" DX ", " ")), r["own"])
+                                            for r, k in zip([r for r in runs if "own" in r], keep) if k]))
             kinds[kind] = dict(label=label, rows=combine(cs, frame_s), runs=len(cs), frame_s=frame_s)
             print(f"{kind}: {len(cs)} runs", flush=True)
             for T in REPORT_S:
@@ -921,6 +1007,8 @@ def measure(cfg: Dict, out: str, workers: int, geosnap: bool = True) -> Tuple[Di
                         {c: float(v) for c, v in q.items() if c != "kind"})
         with open(os.path.join(out, "runs_measured.csv"), newline="") as fh:
             used += [{"kept": 1, **q} for q in csv.DictReader(fh) if q["kind"].startswith("geo")]
+        with open(os.path.join(out, "run_curves.csv"), newline="") as fh:
+            each_run += [q for q in csv.DictReader(fh) if q["kind"].startswith("geo")]
     aq = lambda r: chop_noise(r["v"])
     each: List[Dict] = []
     done = set()
@@ -981,6 +1069,7 @@ def measure(cfg: Dict, out: str, workers: int, geosnap: bool = True) -> Tuple[Di
         w = csv.DictWriter(fh, ["kind", "run", "images", "seconds", "pixels", "one_frame_adu", "ratio_near_60s", "at_s", "kept"])
         w.writeheader()
         w.writerows(used)
+    write_rows(os.path.join(out, "run_curves.csv"), each_run)
     with open(os.path.join(out, "summary.json"), "w") as fh:
         json.dump(info, fh, indent=1)
     with open(os.path.join(out, "aquarius_runs.json"), "w") as fh:
@@ -1049,12 +1138,15 @@ def masked(cfg: Dict, out: str) -> None:
 
     def measure_kind(kind: str, pct: float, runs: Sequence[Dict], ideal: Optional[float] = None) -> None:
         """Add the joint curve of ``runs`` to the table; ``ideal`` replaces each run's own noise of one frame, ADU."""
-        cs = []
+        cs, own = [], []
         for r in apertures(cfg, runs):
             one = ideal or nvf.model_noise(r["level"], r["quad"], model)
             c = time_curve(r, one, 0.012, grid(r["dt"], (r["t"][-1] - r["t"][0] + r["dt"]) / 2))
             if c:
                 cs.append((c, one))
+                own.append((r["name"], r["whole"], combine([(c, one)], 0.012)))
+        if kind == "geo_nod" and pct == float(cfg["mask_drawn"]):
+            write_rows(os.path.join(out, "run_curves_masked.csv"), run_rows("geo_nod_masked", own))
         joint = combine(cs, 0.012)
         rows.extend(dict(kind=kind, masked_percent=pct, **q) for q in joint)
         for T in (2.4, 20.0, 60.0, 120.0, 180.0):
@@ -1165,13 +1257,13 @@ def lowgain(cfg: Dict, out: str, workers: int) -> None:
     workers : int
         Worker processes.
     """
-    rows, used, cal = [], [], None
+    rows, used, each_run, cal = [], [], [], None
     if cfg.get("lowgain_calib") and os.path.exists(cfg["lowgain_calib"]):
         cal = dict(np.load(cfg["lowgain_calib"]))
         model = {k: {str(q): float(v) for q, v in zip((1, 2, 5, 6), cal[k])} for k in ("gain", "read_noise")}
     print("ideal: " + ("photon and read noise from the measured gains" if cal else "noise between neighboring images"), flush=True)
     for name in cfg["lowgain"]:
-        cs = []
+        cs, kept = [], []
         for whole in read_lowgain(cfg, out, name, workers):
             n_jumps = jumps(whole["v"])
             if n_jumps > int(cfg["aq_most_jumps"]):
@@ -1193,8 +1285,10 @@ def lowgain(cfg: Dict, out: str, workers: int) -> None:
                 print(" ".join(str(q) for q in used[-1].values()), flush=True)
                 if n_jumps <= int(cfg["aq_most_jumps"]):
                     cs.append((c, one))
+                    kept.append((r["name"], whole["name"], own))
         if not cs:
             continue
+        each_run += run_rows(name, kept)
         joint = combine(cs, whole["frame_s"])
         rows += [dict(kind=name, **c) for c in joint]
         for T in (2.0, 10.0, 20.0, 60.0, 120.0, 180.0):
@@ -1202,11 +1296,8 @@ def lowgain(cfg: Dict, out: str, workers: int) -> None:
             if v:
                 j = min(joint, key=lambda c: abs(np.log(c["seconds"] / T)))
                 print(f"{name} {T:6.1f} s: {v[0]:.3f} x ideal, clipped {j['ratio_std']:.3f}, all {j['ratio_all']:.3f} ({v[1]} pairs)", flush=True)
-    for f, table in (("noise_vs_time_lowgain.csv", rows), ("lowgain_runs.csv", used)):
-        with open(os.path.join(out, f), "w", newline="") as fh:
-            w = csv.DictWriter(fh, list(table[0]))
-            w.writeheader()
-            w.writerows(table)
+    for f, table in (("noise_vs_time_lowgain.csv", rows), ("lowgain_runs.csv", used), ("run_curves_lowgain.csv", each_run)):
+        write_rows(os.path.join(out, f), table)
     print(f"written to {out}")
 
 
@@ -1233,6 +1324,24 @@ def value(rows: Sequence[Dict], T: float) -> Optional[Tuple[float, int]]:
     return float(np.exp(np.interp(np.log(T), np.log(s), np.log(np.maximum(q, 1e-6))))), int(float(rows[j]["pairs"]))
 
 
+def drawn(curves: Dict, kind: str, part: str) -> List[Dict]:
+    """Return the rows of a curve that are drawn.
+
+    Parameters
+    ----------
+    curves : dict
+        Curves of ``fixed_sets`` by kind.
+    kind, part : str
+        Curve and its part, "main" or "long".
+
+    Returns
+    -------
+    rows : list of dict
+        Rows with at least ``MIN_PAIRS`` independent pairs; of the long part, only those from ``LONG_FROM_S`` on.
+    """
+    return [q for q in curves.get(kind, {}).get(part, []) if q["independent"] >= MIN_PAIRS and (part == "main" or q["seconds"] >= LONG_FROM_S)]
+
+
 def figure(out: str, curves: Dict, info: Dict, trace: Optional[str]) -> None:
     """Draw noise over ideal against time averaged, and the AQUARIUS runs one by one.
 
@@ -1241,7 +1350,7 @@ def figure(out: str, curves: Dict, info: Dict, trace: Optional[str]) -> None:
     out : str
         Output folder; ``noise_vs_time.png`` and ``aquarius_runs.png`` are replaced if there.
     curves, info : dict
-        From ``measure``.
+        Curves of ``fixed_sets`` by kind, and ``summary.json`` of ``measure``.
     trace : str, optional
         CSV of the AQUARIUS curve of the original figure (``frames``, ``noise``), drawn at 109.8 ms per frame.
     """
@@ -1260,14 +1369,12 @@ def figure(out: str, curves: Dict, info: Dict, trace: Optional[str]) -> None:
     }
     top = 1.0
     for k, look in looks.items():
-        r = [q for q in curves.get(k, []) if float(q["pairs"]) >= MIN_PAIRS]
-        if not r:
-            continue
-        s, v = (np.array([float(q[c]) for q in r]) for c in ("seconds", "ratio"))
-        ax.plot(s, v, label=info[k]["label"], **look)
-        top = max(top, float(v.max()))
-        if k in ("geo_nod", "aq_sky"):
-            ax.fill_between(s, [float(q["p16"]) for q in r], [float(q["p84"]) for q in r], color=look["color"], alpha=0.13, lw=0, zorder=1)
+        for part in ("main", "long"):
+            r = drawn(curves, k, part)
+            if r:
+                s, v = (np.array([q[c] for q in r]) for c in ("seconds", "ratio"))
+                ax.plot(s, v, **{**look, **({"label": info[k]["label"]} if part == "main" else {"lw": 0.9})})
+                top = max(top, float(v.max()))
     if trace and os.path.exists(trace):
         c = np.genfromtxt(trace, delimiter=",", names=True)
         v = c["noise"] / c["noise"][0] * np.sqrt(c["frames"])
@@ -1318,8 +1425,8 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10) -> 
         Folder of ``noise_vs_frames.py``: ``summary.json`` gives the ideal noise of one GeoSnap frame on Merak, and
         ``aquarius_trace.csv`` and ``geosnap_expected_trace.csv``, where present, the curves of the original figure.
     curves : dict
-        From ``measure``, with ``geo_nod_masked`` (Merak without its worst pixels, from ``masked``) and ``low_200`` and
-        ``low_100`` (low gain, from ``lowgain``) where those were measured.
+        Curves of ``fixed_sets`` by kind, with ``geo_nod_masked`` (Merak without its worst pixels) and ``low_200`` and
+        ``low_100`` (low gain) where those were measured.
     mask_drawn : float, default 10
         Percentage of pixels left out of ``geo_nod_masked``, for the legend.
 
@@ -1328,7 +1435,8 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10) -> 
     Every curve is in both panels. The expected GeoSnap curve is put at 12 ms per frame in the lower one; the frame time it
     was calculated for is not known. In the upper panel every curve is scaled to Merak's ideal
     noise of one GeoSnap frame, as in the original figure.
-    Points with fewer than ``MIN_PAIRS`` pairs are not drawn.
+    Every line keeps the same runs over its whole length; thin lines are the runs of a kind that reach 3 minutes.
+    Points with fewer than ``MIN_PAIRS`` independent pairs are not drawn.
     """
     from gnomic_reduce.figures import style
     plt = style()
@@ -1352,18 +1460,21 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10) -> 
     n = np.array([1.0, 3e4])
     a.plot(n, ref / np.sqrt(n), color=ideal, lw=1.6, label="Poisson + Read Noise (Ideal)", zorder=4)
     b.axhline(1, color=ideal, lw=1.6, zorder=2)
-    one = float(curves["geo_single"][0]["ratio"]) * ref
+    one = curves["geo_single"]["main"][0]["ratio"] * ref
     a.plot(n, one / np.sqrt(n), color="#9B30C8", lw=1.1, ls=(0, (4, 3)), label="sqrt(N) Scaling of One Frame", zorder=5)
     b.axhline(one / ref, color="#9B30C8", lw=1.1, ls=(0, (4, 3)), zorder=3)
     high = 1.0
     for k, (label, look) in looks.items():
-        r = [q for q in curves.get(k, []) if float(q["pairs"]) >= MIN_PAIRS]
-        if not r:
-            continue
-        t, f, v = (np.array([float(q[c]) for q in r]) for c in ("seconds", "frames", "ratio"))
-        b.plot(t, v, label=label, **look)
-        a.plot(f, v * ref / np.sqrt(f), **look)
-        high = max(high, float(v.max()))
+        for part in ("main", "long"):
+            r = drawn(curves, k, part)
+            if not r:
+                continue
+            t, f, v = (np.array([q[c] for q in r]) for c in ("seconds", "frames", "ratio"))
+            thin = {} if part == "main" else {"lw": 1.0, "zorder": look["zorder"] - 0.5}
+            b.plot(t, v, label=label if part == "main" else None, **{**look, **thin})
+            a.plot(f, v * ref / np.sqrt(f), **{**look, **thin})
+            high = max(high, float(v.max()))
+    b.plot([], [], color="black", lw=1.0, label="Thin: Longest Runs Alone")
     for name, label, look, frame_s in (("aquarius_trace.csv", "AQUARIUS, Original Figure", dict(color="#B8860B", lw=1.3), FRAME_AQ),
                                        ("geosnap_expected_trace.csv", "GeoSnap Expected, Original Figure", dict(color="#E07B39", lw=1.5), 0.012)):
         p = os.path.join(samples, name)
@@ -1438,24 +1549,18 @@ def main(argv: Sequence[str]) -> int:
     if a.what == "plot":
         with open(os.path.join(out, "summary.json")) as fh:
             info = json.load(fh)
-        curves: Dict = {k: [] for k in info}
-        with open(os.path.join(out, "noise_vs_time.csv"), newline="") as fh:
-            for r in csv.DictReader(fh):
-                curves[r["kind"]].append(r)
     else:
-        curves, info = measure(cfg, out, a.workers, geosnap=a.what != "aquarius")
+        info = measure(cfg, out, a.workers, geosnap=a.what != "aquarius")[1]
+    by_kind: Dict[str, List[Dict]] = {}
+    for f in ("run_curves.csv", "run_curves_masked.csv", "run_curves_lowgain.csv"):
+        if os.path.exists(os.path.join(out, f)):
+            with open(os.path.join(out, f), newline="") as fh:
+                for r in csv.DictReader(fh):
+                    by_kind.setdefault(r["kind"], []).append(r)
+    curves = {k: fixed_sets(r) for k, r in by_kind.items()}
+    write_rows(os.path.join(out, "noise_vs_time_fixed.csv"), [dict(kind=k, part=n, **q) for k, c in curves.items() for n, r in c.items() for q in r])
     figure(out, curves, info, os.path.join(cfg["geosnap_samples"], "aquarius_trace.csv"))
     if curves.get("geo_single"):
-        p = os.path.join(out, "noise_vs_time_masked.csv")
-        if os.path.exists(p):
-            with open(p, newline="") as fh:
-                curves["geo_nod_masked"] = [r for r in csv.DictReader(fh) if r["kind"] == "geo_nod" and
-                                            float(r["masked_percent"]) == float(cfg["mask_drawn"])]
-        p = os.path.join(out, "noise_vs_time_lowgain.csv")
-        if os.path.exists(p):
-            with open(p, newline="") as fh:
-                for r in csv.DictReader(fh):
-                    curves.setdefault(r["kind"], []).append(r)
         two_panels(out, cfg["geosnap_samples"], curves, cfg["mask_drawn"])
     print(f"written to {out}")
     return 0

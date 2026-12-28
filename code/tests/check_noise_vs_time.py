@@ -138,7 +138,14 @@ def main(work):
     n_sky = sorted(int(q["images"]) for q in used if q["kind"] == "aq_sky")
     check(f"gap, quadrants: runs of {n_sky} frames (three quadrants of one run; the 300 frames after it last under 60 s)", n_sky == [600] * 3)
     sys.path.insert(0, os.path.join(HERE, ".."))
-    from noise_vs_time import typical
+    from noise_vs_time import fixed_sets, typical
+    # three short noisy runs and a long quiet one, all with noise that only rises: the joint mean drops, the fixed sets must not
+    toy = [dict(number=i, whole=str(i), seconds=T, frames=T, ratio=(1 if i == 3 else 3) * T ** 0.3, pairs=max(int((400 if i == 3 else 130) / T) - 1, 1))
+           for i in range(4) for T in (10, 20, 60, 120, 180) if T <= (200 if i == 3 else 65)]
+    f = fixed_sets(toy)
+    check("fixed sets: short runs end at 60 s, the long run goes on alone, and neither curve drops",
+          [q["seconds"] for q in f["main"]] == [10, 20, 60] and [q["seconds"] for q in f["long"]] == [10, 20, 60, 120, 180]
+          and all(abs(q["ratio"] / q["seconds"] ** 0.3 / f[k][0]["ratio"] * 10 ** 0.3 - 1) < 1e-9 for k in f for q in f[k]))
     check("outliers: a run at 10 times the median is left out, one at 3 times is not", typical([1, 1.2, 0.9, 3, 10], 5) == [True] * 4 + [False])
     v = [q["ratio"] for q in C["aq_sky"]]
     check(f"AQUARIUS white noise with a star: ratio {min(v):.3f} to {max(v):.3f}", 0.95 < min(v) and max(v) < 1.05)
