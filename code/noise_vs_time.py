@@ -62,6 +62,10 @@ noise_vs_time_fixed.csv
     noise_vs_time.csv and the tables like it, the runs change along a curve, which can put steps into it.
 noise_vs_time_high_combined.csv
     The one high-gain curve of the simplified figure (``combined_high``).
+spatially_filtered/
+    Tables of the same measurement with ``"tile_arcsec": 0.69`` in the config (another ``out``): the median of each tile of that
+    side is taken out of every difference of blocks. ``plot`` draws them dashed in the simplified figure and writes
+    noise_vs_time_filtered.csv.
 noise_vs_time.png, noise_two_panels.png, noise_two_panels_simple.png, aquarius_runs.png
     Noise over ideal against time; the same below the noise in DN against the number of frames; that with few
     curves; each AQUARIUS run by itself.
@@ -129,6 +133,7 @@ CARDS = ("DATE-OBS", "TIME-OBS", "OBJNAME", "LOFFSETX", "LOFFSETY", "ROFFSETX", 
 REPORT_S = (2.4, 10, 20, 30, 60, 120, 180)
 APART = 0.2                               # two blocks count when their mean times differ by the block length within this fraction
 MIN_PAIRS = 3                             # independent pairs of blocks a drawn point needs
+SIMPLE_TO_S = 230.0                       # longest time drawn in the simplified figure for the curves measured here, s
 GEOSNAP_SCALE, AQUARIUS_SCALE = 0.01074, 0.0179   # arcsec per pixel
 LONG_FROM_S = 5.0                         # the curves of the longest runs alone are drawn from here on, s
 
@@ -1427,6 +1432,11 @@ def drawn(curves: Dict, kind: str, part: str, least_s: float = LONG_FROM_S) -> L
     return [q for q in curves.get(kind, {}).get(part, []) if q["independent"] >= MIN_PAIRS and (part == "main" or q["seconds"] >= least_s)]
 
 
+def spaced(rows: List[Dict], least: float = 1.05) -> List[Dict]:
+    """Drop each row whose block length is within a factor ``least`` of the next one's, so that a line has no small steps."""
+    return [q for q, r in zip(rows, rows[1:] + [None]) if r is None or r["seconds"] >= least * q["seconds"]]
+
+
 def combined_high(curves: Dict) -> List[Dict]:
     """Join the high-gain curves of GeoSnap on sky into one from one frame to 3 minutes.
 
@@ -1541,7 +1551,8 @@ def figure(out: str, curves: Dict, info: Dict, trace: Optional[str]) -> None:
             plt.close(fig)
 
 
-def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, simple: bool = False) -> None:
+def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, simple: bool = False,
+               filtered: Optional[Dict] = None) -> None:
     """Draw noise in DN against frames averaged above noise over ideal against time averaged.
 
     Parameters
@@ -1556,9 +1567,11 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, sim
         ``low_100`` (low gain) where those were measured.
     mask_drawn : float, default 10
         Percentage of pixels left out of ``geo_nod_masked``, for the legend.
+    filtered : dict, optional
+        For the simplified figure: spatially filtered curves (``tile_arcsec``) of the same runs, drawn dashed.
     simple : bool, default False
         Whether to draw only the ideal, the sqrt(N) scaling, the expected GeoSnap curve, AQUARIUS as traced from the original figure, GeoSnap in high
-        gain (``combined_high``), the longest run in low gain (Merak), and the darks in high gain.
+        gain (``combined_high``), the longest run in low gain (Merak), the six long AQUARIUS runs, and the darks in high gain.
 
     Notes
     -----
@@ -1590,7 +1603,9 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, sim
     }
     if simple:
         curves = {**curves, "high": {"main": combined_high(curves), "long": []}}
+        filtered = {**filtered, "high": {"main": combined_high(filtered), "long": []}} if filtered else {}
         looks = {
+            "aq_long": ("AQUARIUS (Six Runs, 2023)", dict(color="black", lw=2.0, zorder=6)),
             "high": ("GeoSnap High Gain (Merak, Procyon)", dict(color=blue, lw=2.0, zorder=7)),
             "low_200": ("GeoSnap Low Gain (Merak)", dict(color="#D6247F", lw=2.0, zorder=8)),
             "geo_dark": ("GeoSnap High Gain, Dark", dict(color="#6B6B6B", lw=1.6, ls="-.", zorder=3)),
@@ -1605,6 +1620,7 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, sim
     for k, (label, look) in looks.items():
         for part in ("main", "long"):
             r = drawn(curves, k, part, *((0.0,) if simple else ()))
+            r = spaced([q for q in r if q["seconds"] <= SIMPLE_TO_S]) if simple else r
             if not r or simple and part == "main" and curves[k]["long"]:
                 continue
             t, f, v = (np.array([q[c] for q in r]) for c in ("seconds", "frames", "ratio"))
@@ -1619,13 +1635,21 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, sim
                 for i in cut:                         # no blocks of these lengths (pauses between files)
                     ax.plot(u[i - 1:i + 1], w[i - 1:i + 1], **{**look, **thin, "ls": ":", "lw": 1.2})
             high = max(high, float(v.max()))
+        if simple and k in filtered and k != "geo_dark":
+            r = spaced([q for q in drawn(filtered, k, "long" if filtered[k]["long"] else "main", 0.0) if q["seconds"] <= SIMPLE_TO_S])
+            t, f, v = (np.array([q[c] for q in r]) for c in ("seconds", "frames", "ratio"))
+            dash = {**look, "ls": (0, (4, 1.6)), "lw": 1.6}
+            b.plot(t, v, **dash)
+            a.plot(f, v * ref / np.sqrt(f), **dash)
+    if simple and filtered:
+        b.plot([], [], color="black", ls=(0, (4, 1.6)), lw=1.6, label="Dashed: Spatially Filtered")
     if not simple:
         b.plot([], [], color="black", lw=1.0, label="Thin: Longest Runs Alone")
     for name, label, look, frame_s in (("aquarius_trace.csv", "AQUARIUS, Original Figure", dict(color="#B8860B", lw=1.3), FRAME_AQ),
                                        ("geosnap_expected_trace.csv", "GeoSnap (MIRAC), Original Figure", dict(color="#E07B39", lw=1.5), 0.1)):
         p = os.path.join(samples, name)
         if simple:
-            label, look = ("AQUARIUS (2021)", {**look, "lw": 2.0, "color": "black"}) if name.startswith("aquarius") else ("GeoSnap (MIRAC)", {**look, "lw": 2.0})
+            label, look = ("AQUARIUS (2021, Original Figure)", {**look, "lw": 1.2, "color": "black", "ls": ":"}) if name.startswith("aquarius") else ("GeoSnap (MIRAC, Lab)", {**look, "lw": 2.0})
         if os.path.exists(p):
             c = np.genfromtxt(p, delimiter=",", names=True)
             a.plot(c["frames"], c["noise"] * ref / c["noise"][0], label=label, zorder=4, **look)
@@ -1711,7 +1735,21 @@ def main(argv: Sequence[str]) -> int:
     figure(out, curves, info, os.path.join(cfg["geosnap_samples"], "aquarius_trace.csv"))
     if curves.get("geo_single"):
         two_panels(out, cfg["geosnap_samples"], curves, cfg["mask_drawn"])
-        two_panels(out, cfg["geosnap_samples"], curves, simple=True)
+        near = cfg.get("filtered", os.path.join(out, "spatially_filtered"))
+        kept: Dict[str, List[Dict]] = {}
+        plain = {(k, q["run"]) for k, r in by_kind.items() for q in r}
+        for f in ("run_curves.csv", "run_curves_lowgain.csv"):
+            if os.path.exists(os.path.join(near, f)):
+                with open(os.path.join(near, f), newline="") as fh:
+                    for r in csv.DictReader(fh):          # the same runs as without the filter
+                        if (r["kind"], r["run"]) in plain:
+                            kept.setdefault(r["kind"], []).append(r)
+        dashed = {k: fixed_sets(r) for k, r in kept.items()}
+        two_panels(out, cfg["geosnap_samples"], curves, simple=True, filtered=dashed)
+        if dashed:
+            dashed["high_combined"] = {"main": combined_high(dashed), "long": []}
+            write_rows(os.path.join(out, "noise_vs_time_filtered.csv"),
+                       [dict(kind=k, part=n, **{c: q[c] for c in ("seconds", "frames", "ratio", "independent")}) for k, c in dashed.items() for n, r in c.items() for q in r])
         high = combined_high(curves)
         if high:
             write_rows(os.path.join(out, "noise_vs_time_high_combined.csv"), high)
