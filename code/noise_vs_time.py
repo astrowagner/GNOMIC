@@ -1571,7 +1571,8 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, sim
         For the simplified figure: spatially filtered curves (``tile_arcsec``) of the same runs, drawn dashed.
     simple : bool, default False
         Whether to draw only the ideal, the sqrt(N) scaling, the MIRAC curve, the six long AQUARIUS runs, GeoSnap in high gain
-        (``combined_high``) and its longest run in low gain (Merak).
+        (``combined_high``) and its longest run in low gain (Merak). The ratio axis is then logarithmic
+        instead of linear.
 
     Notes
     -----
