@@ -1570,13 +1570,12 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, sim
     filtered : dict, optional
         For the simplified figure: spatially filtered curves (``tile_arcsec``) of the same runs, drawn dashed.
     simple : bool, default False
-        Whether to draw only the ideal, the sqrt(N) scaling, the expected GeoSnap curve, AQUARIUS as traced from the original figure, GeoSnap in high
-        gain (``combined_high``), the longest run in low gain (Merak), the six long AQUARIUS runs, and the darks in high gain.
+        Whether to draw only the ideal, the sqrt(N) scaling, the MIRAC curve, the six long AQUARIUS runs, GeoSnap in high gain
+        (``combined_high``) and its longest run in low gain (Merak).
 
     Notes
     -----
-    The curves are in both panels, except that the simplified figure has the darks in the upper one only: the ideal
-    of the lower one holds the photon noise of the sky, which darks do not have. The MIRAC curve is put at 100 ms per frame
+    Every curve is in both panels. The MIRAC curve is put at 100 ms per frame
     (Ertel et al. 2022, Proc. SPIE 12183, 1218302, Figure 5). In the upper panel every curve is scaled to Merak's ideal
     noise of one GeoSnap frame, as in the original figure.
     Every line keeps the same runs over its whole length; thin lines are the runs of a kind that reach 3 minutes.
@@ -1608,7 +1607,6 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, sim
             "aq_long": ("AQUARIUS (Six Runs, 2023)", dict(color="black", lw=2.0, zorder=6)),
             "high": ("GeoSnap High Gain (Merak, Procyon)", dict(color=blue, lw=2.0, zorder=7)),
             "low_200": ("GeoSnap Low Gain (Merak)", dict(color="#D6247F", lw=2.0, zorder=8)),
-            "geo_dark": ("GeoSnap High Gain, Dark", dict(color="#6B6B6B", lw=1.6, ls="-.", zorder=3)),
         }
     n = np.array([1.0, 3e4])
     a.plot(n, ref / np.sqrt(n), color=ideal, lw=1.6, label="Poisson + Read Noise (Ideal)", zorder=4)
@@ -1626,16 +1624,13 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, sim
             t, f, v = (np.array([q[c] for q in r]) for c in ("seconds", "frames", "ratio"))
             thin = {} if part == "main" or simple else {"lw": 1.0, "zorder": look["zorder"] - 0.5}
             both = ((b, t, v, label if part == "main" or simple else None), (a, f, v * ref / np.sqrt(f), None))
-            if simple and k == "geo_dark":                 # over the sky's ideal it would mean nothing; the label stays in the legend
-                b.plot([], [], label=label, **look)
-                both = both[1:]
             for ax, u, w, name in both:
                 cut = np.flatnonzero(t[1:] > 3 * t[:-1]) + 1
                 ax.plot(np.insert(u, cut, np.nan), np.insert(w, cut, np.nan), label=name, **{**look, **thin})
                 for i in cut:                         # no blocks of these lengths (pauses between files)
                     ax.plot(u[i - 1:i + 1], w[i - 1:i + 1], **{**look, **thin, "ls": ":", "lw": 1.2})
             high = max(high, float(v.max()))
-        if simple and k in filtered and k != "geo_dark":
+        if simple and k in filtered:
             r = spaced([q for q in drawn(filtered, k, "long" if filtered[k]["long"] else "main", 0.0) if q["seconds"] <= SIMPLE_TO_S])
             t, f, v = (np.array([q[c] for q in r]) for c in ("seconds", "frames", "ratio"))
             dash = {**look, "ls": (0, (4, 1.6)), "lw": 1.6}
@@ -1649,7 +1644,9 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, sim
                                        ("geosnap_expected_trace.csv", "GeoSnap (MIRAC), Original Figure", dict(color="#E07B39", lw=1.5), 0.1)):
         p = os.path.join(samples, name)
         if simple:
-            label, look = ("AQUARIUS (2021, Original Figure)", {**look, "lw": 1.2, "color": "black", "ls": ":"}) if name.startswith("aquarius") else ("GeoSnap (MIRAC, Lab)", {**look, "lw": 2.0})
+            if name.startswith("aquarius"):
+                continue
+            label, look = "GeoSnap (MIRAC, Lab)", {**look, "lw": 2.0}
         if os.path.exists(p):
             c = np.genfromtxt(p, delimiter=",", names=True)
             a.plot(c["frames"], c["noise"] * ref / c["noise"][0], label=label, zorder=4, **look)
