@@ -1665,7 +1665,12 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, sim
           xlabel="Time Averaged [s]", ylabel="Noise / Ideal")
     b.axvline(180, color="red", lw=1.5, zorder=2)
     b.text(180 * 0.86, high * 1.04, "3 min", color="#C00000", rotation=90, ha="right", va="top", fontsize=7)
-    b.set_yticks(range(0, int(high * 1.08) + 1, 1 if simple else 2))
+    b.set_yticks(range(0, int(high * 1.08) + 1, 2))
+    if simple:
+        b.set(yscale="log", ylim=(0.9, high * 1.15))
+        b.set_yticks([1, 2, 3, 5, 10][:5 if high * 1.15 > 10 else 4])
+        b.yaxis.set_major_formatter("{x:g}")
+        b.yaxis.set_minor_formatter(plt.NullFormatter())
     b.minorticks_on()
     b.set_xticks([0.01, 0.1, 1, 10, 100], ["0.01", "0.1", "1", "10", "100"])
     a.set_yticks([1, 10], ["1", "10"])
