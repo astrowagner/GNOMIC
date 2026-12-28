@@ -44,7 +44,8 @@ import noise_vs_time as nvt  # noqa: E402
 SETTLED_S = (10, 15, 20, 30, 40, 50, 60, 75, 90, 105, 120, 140, 160, 180, 200, 220, 240)
 LOST_S = (0, 5, 10, 13, 20, 30, 38, 50, 60, 75, 90, 105, 120, 150, 180, 210, 240)
 STARTS = 24                  # start times per setting, spread over the run
-MEASURED_S = {"one": 13.0, "both": (36.0, 40.0)}   # time lost per nod: one side (star images, UT Dec 25); both in turn (headers, UT Dec 27)
+MEASURED_S = {"one": 13.0, "both": (36.0, 40.0), "phase": (49.5, 133.5)}
+# time lost per nod: AO, one side (star images, UT Dec 25); AO, both in turn (headers, UT Dec 27); AO and phase loop (loop_times.py, LMIRCam, UT Dec 21)
 
 REAL_NODS = (("Real Nods, 136 s Over 60 s, Star's PSF", 31, 13), ("Real Nods, 136 s Over 60 s, Fizeau PSF", 23, 8))    # extra noise and error, percent (lowgain_fair_nods.py)
 
@@ -265,7 +266,7 @@ def plot(out: str) -> None:
           xlim=(0, 250), ylim=(1, 4.2))
     for T, color in ((60, "#1F5FC4"), (180, "#D6247F")):
         for method, ls in (("both", "-"), ("pair", (0, (4, 1.6)))):
-            L = sorted({r["lost_s"] for r in rows if r["method"] == method and r["settled_s"] == T and 0 <= r["lost_s"] <= 120})
+            L = sorted({r["lost_s"] for r in rows if r["method"] == method and r["settled_s"] == T and 0 <= r["lost_s"] <= 150})
             best = [min(r["at_clock"] for r in rows if r["method"] == method and r["lost_s"] == q) for q in L]
             own = [next(r["at_clock"] for r in rows if r["method"] == method and r["lost_s"] == q and r["settled_s"] == T) for q in L]
             extra = 100 * (np.array(own) / best - 1)
@@ -277,11 +278,13 @@ def plot(out: str) -> None:
     gray = "#4D4D4D"
     b.axvline(MEASURED_S["one"], color=gray, lw=1.2, ls=(0, (5, 3)), zorder=2)
     b.axvspan(*MEASURED_S["both"], color="#D9D9D9", zorder=1)
-    b.text(14.5, 52.5, "AO, One Side:\n13 s, Measured", color=gray, fontsize=7, ha="left", va="top")
-    b.text(41.5, 52.5, "AO, Both Sides in Turn:\n36 to 40 s, Measured", color=gray, fontsize=7, ha="left", va="top")
-    b.annotate("", xy=(119, 44), xytext=(43, 44), arrowprops=dict(arrowstyle="->", color=gray, lw=1.2))
-    b.text(81, 43, "Plus the Phase Loop: Not Measured", color=gray, fontsize=7, ha="center", va="top")
-    b.set(title="Cost of 60 s and 3-Minute Nods", xlabel="Time Lost per Nod [s]", ylabel="Extra Noise Over the Best Nod Time [%]", xlim=(0, 120), ylim=(0, 55))
+    b.text(14.5, 52.5, "AO, One Side:\n13 s", color=gray, fontsize=7, ha="left", va="top")
+    b.text(35, 47.5, "AO, Both in Turn:\n36 to 40 s", color=gray, fontsize=7, ha="right", va="top")
+    for x in MEASURED_S["phase"]:
+        b.axvline(x, color="#00868B", lw=1.4, ls=(0, (5, 3)), zorder=2)
+    b.annotate("", xy=(MEASURED_S["phase"][1], 42.5), xytext=(MEASURED_S["phase"][0], 42.5), arrowprops=dict(arrowstyle="<->", color="#00868B", lw=1.2, shrinkA=0, shrinkB=0))
+    b.text(sum(MEASURED_S["phase"]) / 2, 41.8, "AO and Phase Loop, Two Returns: 50 and 134 s", color="#006B6F", fontsize=7, ha="center", va="top")
+    b.set(title="Cost of 60 s and 3-Minute Nods", xlabel="Time Lost per Nod [s]", ylabel="Extra Noise Over the Best Nod Time [%]", xlim=(0, 150), ylim=(0, 55))
     for ax, letter in ((a, "a"), (b, "b")):
         ax.minorticks_on()
         ax.tick_params(which="both", top=True, right=True)
@@ -289,7 +292,7 @@ def plot(out: str) -> None:
             sp.set_visible(True)
         ax.text(-0.075, 1.02, letter, transform=ax.transAxes, fontsize=11, fontweight="bold", va="bottom")
     a.legend(loc="upper left", bbox_to_anchor=(0.12, 1.0), ncols=2, fontsize=7, frameon=False)
-    b.legend(loc="upper right", bbox_to_anchor=(1.0, 0.73), fontsize=7, frameon=False)
+    b.legend(loc="upper right", bbox_to_anchor=(0.88, 0.71), fontsize=7, frameon=False)
     fig.savefig(os.path.join(out, "gnomic_nod_loss.png"), dpi=300)
     plt.close(fig)
 
