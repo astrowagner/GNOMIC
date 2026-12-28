@@ -125,7 +125,7 @@ FRAME_AQ = 0.109838                       # NOMIC ACQTIME of the standard mode (
 CARDS = ("DATE-OBS", "TIME-OBS", "OBJNAME", "LOFFSETX", "LOFFSETY", "ROFFSETX", "ROFFSETY", "ACQTIME", "NCOADDS", "DETMODE",
          "NAXIS1", "NOMICFW1", "NOMICFW2", "LBT_ALT", "LLOOPON", "RLOOPON")
 REPORT_S = (2.4, 10, 20, 30, 60, 120, 180)
-MIN_PAIRS = 2                             # independent pairs of blocks a drawn point needs
+MIN_PAIRS = 3                             # independent pairs of blocks a drawn point needs
 LONG_FROM_S = 5.0                         # the curves of the longest runs alone are drawn from here on, s
 
 
