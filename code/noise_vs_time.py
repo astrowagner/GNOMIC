@@ -60,9 +60,9 @@ run_curves.csv, run_curves_masked.csv, run_curves_lowgain.csv
 noise_vs_time_fixed.csv
     The curves that are drawn: the same runs with the same weights at every block length (``fixed_sets``). In
     noise_vs_time.csv and the tables like it, the runs change along a curve, which can put steps into it.
-noise_vs_time.png, noise_two_panels.png, aquarius_runs.png
-    Noise over ideal against time; the same below the noise in DN against the number of frames; each AQUARIUS run
-    by itself.
+noise_vs_time.png, noise_two_panels.png, noise_two_panels_simple.png, aquarius_runs.png
+    Noise over ideal against time; the same below the noise in DN against the number of frames; that with six curves
+    only; each AQUARIUS run by itself.
 """
 from __future__ import annotations
 
@@ -1324,7 +1324,7 @@ def value(rows: Sequence[Dict], T: float) -> Optional[Tuple[float, int]]:
     return float(np.exp(np.interp(np.log(T), np.log(s), np.log(np.maximum(q, 1e-6))))), int(float(rows[j]["pairs"]))
 
 
-def drawn(curves: Dict, kind: str, part: str) -> List[Dict]:
+def drawn(curves: Dict, kind: str, part: str, least_s: float = LONG_FROM_S) -> List[Dict]:
     """Return the rows of a curve that are drawn.
 
     Parameters
@@ -1333,13 +1333,15 @@ def drawn(curves: Dict, kind: str, part: str) -> List[Dict]:
         Curves of ``fixed_sets`` by kind.
     kind, part : str
         Curve and its part, "main" or "long".
+    least_s : float, default LONG_FROM_S
+        Shortest time of the long part, s.
 
     Returns
     -------
     rows : list of dict
-        Rows with at least ``MIN_PAIRS`` independent pairs; of the long part, only those from ``LONG_FROM_S`` on.
+        Rows with at least ``MIN_PAIRS`` independent pairs; of the long part, only those from ``least_s`` on.
     """
-    return [q for q in curves.get(kind, {}).get(part, []) if q["independent"] >= MIN_PAIRS and (part == "main" or q["seconds"] >= LONG_FROM_S)]
+    return [q for q in curves.get(kind, {}).get(part, []) if q["independent"] >= MIN_PAIRS and (part == "main" or q["seconds"] >= least_s)]
 
 
 def figure(out: str, curves: Dict, info: Dict, trace: Optional[str]) -> None:
@@ -1414,13 +1416,13 @@ def figure(out: str, curves: Dict, info: Dict, trace: Optional[str]) -> None:
             plt.close(fig)
 
 
-def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10) -> None:
+def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, simple: bool = False) -> None:
     """Draw noise in DN against frames averaged above noise over ideal against time averaged.
 
     Parameters
     ----------
     out : str
-        Output folder; ``noise_two_panels.png`` is replaced if there.
+        Output folder; ``noise_two_panels.png``, or ``noise_two_panels_simple.png``, is replaced if there.
     samples : str
         Folder of ``noise_vs_frames.py``: ``summary.json`` gives the ideal noise of one GeoSnap frame on Merak, and
         ``aquarius_trace.csv`` and ``geosnap_expected_trace.csv``, where present, the curves of the original figure.
@@ -1429,6 +1431,9 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10) -> 
         ``low_100`` (low gain) where those were measured.
     mask_drawn : float, default 10
         Percentage of pixels left out of ``geo_nod_masked``, for the legend.
+    simple : bool, default False
+        Whether to draw only the ideal, the sqrt(N) scaling, the expected GeoSnap curve, AQUARIUS in 2021 and the longest runs
+        of GeoSnap in high gain (Procyon) and low gain (Merak).
 
     Notes
     -----
@@ -1442,7 +1447,7 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10) -> 
     plt = style()
     with open(os.path.join(samples, "summary.json")) as fh:
         ref = json.load(fh)["nod"]["model_single_frame_adu"]
-    fig, (a, b) = plt.subplots(2, 1, figsize=(7.2, 9.0), constrained_layout=True)
+    fig, (a, b) = plt.subplots(2, 1, figsize=(7.2, 8.6 if simple else 9.0), constrained_layout=True)
     blue, ideal = "#1F5FC4", "#8B1A1A"
     looks = {
         "geo_single": ("High Gain, Single Frames (Procyon)", dict(color=blue, ls="none", marker="o", ms=2.6, zorder=5)),
@@ -1457,6 +1462,12 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10) -> 
         "aq_long": ("AQUARIUS (Six Other Runs)", dict(color="black", lw=1.4, ls="--", zorder=5)),
         "aq_2021": ("AQUARIUS (Test of 2021)", dict(color="black", lw=1.3, ls=":", zorder=5)),
     }
+    if simple:
+        looks = {
+            "aq_2021": ("AQUARIUS (2021)", dict(color="black", lw=2.0, zorder=6)),
+            "geo_procyon": ("GeoSnap High Gain (Procyon)", dict(color=blue, lw=2.0, zorder=7)),
+            "low_200": ("GeoSnap Low Gain (Merak)", dict(color="#D6247F", lw=2.0, zorder=8)),
+        }
     n = np.array([1.0, 3e4])
     a.plot(n, ref / np.sqrt(n), color=ideal, lw=1.6, label="Poisson + Read Noise (Ideal)", zorder=4)
     b.axhline(1, color=ideal, lw=1.6, zorder=2)
@@ -1466,23 +1477,29 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10) -> 
     high = 1.0
     for k, (label, look) in looks.items():
         for part in ("main", "long"):
-            r = drawn(curves, k, part)
-            if not r:
+            r = drawn(curves, k, part, *((0.0,) if simple else ()))
+            if not r or simple and part == "main" and curves[k]["long"]:
                 continue
             t, f, v = (np.array([q[c] for q in r]) for c in ("seconds", "frames", "ratio"))
-            thin = {} if part == "main" else {"lw": 1.0, "zorder": look["zorder"] - 0.5}
-            b.plot(t, v, label=label if part == "main" else None, **{**look, **thin})
+            thin = {} if part == "main" or simple else {"lw": 1.0, "zorder": look["zorder"] - 0.5}
+            b.plot(t, v, label=label if part == "main" or simple else None, **{**look, **thin})
             a.plot(f, v * ref / np.sqrt(f), **{**look, **thin})
             high = max(high, float(v.max()))
-    b.plot([], [], color="black", lw=1.0, label="Thin: Longest Runs Alone")
+    if not simple:
+        b.plot([], [], color="black", lw=1.0, label="Thin: Longest Runs Alone")
     for name, label, look, frame_s in (("aquarius_trace.csv", "AQUARIUS, Original Figure", dict(color="#B8860B", lw=1.3), FRAME_AQ),
                                        ("geosnap_expected_trace.csv", "GeoSnap Expected, Original Figure", dict(color="#E07B39", lw=1.5), 0.012)):
         p = os.path.join(samples, name)
+        if simple:
+            if name.startswith("aquarius"):
+                continue
+            label, look = "GeoSnap (Expected)", {**look, "lw": 2.0}
         if os.path.exists(p):
             c = np.genfromtxt(p, delimiter=",", names=True)
             a.plot(c["frames"], c["noise"] * ref / c["noise"][0], label=label, zorder=4, **look)
             v = c["noise"] / c["noise"][0] * np.sqrt(c["frames"])
             b.plot(c["frames"] * frame_s, v, zorder=4, **look)
+            high = max(high, float(v.max())) if simple else high
     a.set(title="Total Noise Against Frames", xscale="log", yscale="log", xlim=(0.7, 4.5e4), ylim=(0.13, ref * 1.8),
           xlabel="Number of Frames Averaged", ylabel="Total Noise [DN]")
     marks = [(180 / FRAME_AQ, "3 min, AQUARIUS"), (180 / 0.012, "3 min, High Gain")]
@@ -1495,7 +1512,7 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10) -> 
           xlabel="Time Averaged [s]", ylabel="Noise / Ideal")
     b.axvline(180, color="red", lw=1.5, zorder=2)
     b.text(180 * 0.86, high * 1.04, "3 min", color="#C00000", rotation=90, ha="right", va="top", fontsize=7)
-    b.set_yticks(range(0, int(high * 1.08) + 1, 2))
+    b.set_yticks(range(0, int(high * 1.08) + 1, 1 if simple else 2))
     b.minorticks_on()
     b.set_xticks([0.01, 0.1, 1, 10, 100], ["0.01", "0.1", "1", "10", "100"])
     a.set_yticks([1, 10], ["1", "10"])
@@ -1507,7 +1524,7 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10) -> 
         ax.text(-0.075, 1.02, letter, transform=ax.transAxes, fontsize=11, fontweight="bold", va="bottom")
     h, t = [sum(q, []) for q in zip(*(ax.get_legend_handles_labels() for ax in (a, b)))]
     fig.legend(h, t, loc="outside lower center", ncols=3, fontsize=7)
-    fig.savefig(os.path.join(out, "noise_two_panels.png"), dpi=300)
+    fig.savefig(os.path.join(out, "noise_two_panels_simple.png" if simple else "noise_two_panels.png"), dpi=300)
     plt.close(fig)
 
 
@@ -1562,6 +1579,7 @@ def main(argv: Sequence[str]) -> int:
     figure(out, curves, info, os.path.join(cfg["geosnap_samples"], "aquarius_trace.csv"))
     if curves.get("geo_single"):
         two_panels(out, cfg["geosnap_samples"], curves, cfg["mask_drawn"])
+        two_panels(out, cfg["geosnap_samples"], curves, simple=True)
     print(f"written to {out}")
     return 0
 
