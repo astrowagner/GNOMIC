@@ -29,6 +29,7 @@ Data assessment and reduction code for GNOMIC, the upgraded LBTI/NOMIC 10 µm ca
 | `code/lowgain_bin.py`, `code/lowgain_wander.py`, `code/lowgain_fair_nods.py` | Nod times compared in low gain with the same processing, on a stare and on real nods; run in this order. |
 | `code/lowgain_calib.py` | Gain, read noise, zero level and saturation of the detector in low gain, from sky exposures at several times. |
 | `code/noise_by_scale.py` | Splits the slow noise into a part smooth over the field (sky, telescope) and a part separate in each pixel (detector), high and low gain. |
+- `code/noise_by_signal.py`: slow noise of single pixels against their signal, frames and gain (sky, darks, low gain); test `code/tests/check_noise_by_signal.py`.
 | `code/dark_drift.py` | Form of the slow drift of the darks: shared by rows, columns or the array, spectrum, steadiness, worst pixels. |
 | `code/run_merak_ut20261225.sh` | Runs the calibration, the reduction and the nodding check of Merak, UT 2026-12-25. |
 | `code/make_badpix_mask.py` | Master dark, noise map and bit-flag bad-pixel mask from a night's darks. |
