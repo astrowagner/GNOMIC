@@ -14,6 +14,10 @@ without REGIONS, only those within 60 px of the slanted edge of a stop. The nois
 with no lost time and no filter, so that all numbers compare as sensitivity (1 is
 perfect). After a high pass, the template is the high-passed PSF.
 
+A second table, OUT_CSV with "_pairs" before its ending, has the value of each pair of the real nods.
+Shorter settled times cut from long nods keep the long nods' spacing between the two A-B pairs, so they
+miss part of what faster nods gain; compare "short" at 60 s with "nods" at 136 s for real nod cycles.
+
 Tests:
   stare : files 328 to 526 cut into a whole A-B-A sequence, for 40 and 120 s lost per nod
   nods  : real nods of 2 minutes or longer, 40 s lost; the difference of two A-B pairs around
@@ -304,11 +308,25 @@ def nods():
 
 
 def real(job):
-    """Return the table rows of the test on the real nods for (kind of nods, settled time, mask)."""
+    """Test the real nods.
+
+    Parameters
+    ----------
+    job : tuple of (str, int, str)
+        Kind of nods ("nods" or "short"), settled time in seconds and mask.
+
+    Returns
+    -------
+    rows : list of tuple
+        Rows of the table.
+    pairs : list of tuple
+        For each A-B pair difference: kind, mask, settled time, first file, time between the middles of its two A-B pairs in
+        seconds, processing, high pass, PSF, beam and noise over ideal.
+    """
     kind, T, mask = job
     choose(mask)
     I, region, keep, ideal = (G[k] for k in ("I", "region", "keep", "ideal"))
-    ev, m, res = nods(), T // 4, {}
+    ev, m, res, first = nods(), T // 4, {}, []
     num, t, sx = G["num"], G["t"], G["sx"]
     near = [t[b[0]] - t[a[-1]] < 80 and sx[a[0]] != sx[b[0]] for a, b in zip(ev, ev[1:])]
     long_ = [len(e) >= 30 for e in ev]
@@ -321,11 +339,14 @@ def real(job):
             wins = [np.array(ev[i][-m:]), np.array(ev[i + 1][:m]), np.array(ev[j][-m:]), np.array(ev[j + 1][:m])]
             if min(len(w) for w in wins) < m:
                 continue
+            first.append((int(num[wins[0][0]]), float(t[wins[2]].mean() + t[wins[3]].mean() - t[wins[0]].mean() - t[wins[1]].mean()) / 2))
             M = [I[w].mean(0) for w in wins]
             for (name, h, u), (_, _, v) in zip(process(M[0], M[1], wins), process(M[2], M[3], wins)):
                 for (p, q), r in region.items():
                     res.setdefault((name, h, q, p), []).append(rms((u[q] - v[q])[r] / 2) / keep[h, q] / (ideal[p, q] / np.sqrt(m)) * np.sqrt((T + 40) / T))
-    return [(kind, "none" if mask == "none" else "wander", 40, T, len(v)) + key + (np.mean(v), np.std(v)) for key, v in res.items()]
+    label = "none" if mask == "none" else "wander"
+    return ([(kind, label, 40, T, len(v)) + key + (np.mean(v), np.std(v)) for key, v in res.items()],
+            [(kind, label, T, f, round(dt)) + key + (round(float(x), 4),) for key, v in res.items() for (f, dt), x in zip(first, v)])
 
 
 def main(path, prefix, regions, out, test=False):
@@ -352,7 +373,12 @@ def main(path, prefix, regions, out, test=False):
     with mp.get_context("fork").Pool(4) as pool:
         a = pool.map_async(stare, [(T, L, m) for m in ("none", "nods") if m in G["sets"] for L in (40, 120) for T in (180, 140, 90, 60, 44)] if (G["num"] == 400).any() else [], 1)
         b = pool.map_async(real, [(k, T, m) for m in ("none", "stare") if m in G["sets"] for k, T in (("nods", 136), ("nods", 88), ("nods", 60), ("nods", 44), ("short", 60), ("short", 44))], 1)
-        rows = [r for part in a.get() + b.get() for r in part]
+        a, b = a.get(), b.get()
+    rows = [r for part in a + [q[0] for q in b] for r in part]
+    with open(os.path.splitext(out)[0] + "_pairs.csv", "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(("test", "mask", "settled_s", "first_file", "pair_spacing_s", "processing", "high_pass_px", "psf", "region", "noise_over_ideal"))
+        w.writerows(r for q in b for r in q[1])
     with open(out, "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(("test", "mask", "lost_s", "settled_s", "windows_or_pairs", "processing", "high_pass_px", "psf", "region", "noise_over_ideal", "scatter"))
