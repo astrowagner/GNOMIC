@@ -129,6 +129,7 @@ CARDS = ("DATE-OBS", "TIME-OBS", "OBJNAME", "LOFFSETX", "LOFFSETY", "ROFFSETX", 
 REPORT_S = (2.4, 10, 20, 30, 60, 120, 180)
 APART = 0.2                               # two blocks count when their mean times differ by the block length within this fraction
 MIN_PAIRS = 3                             # independent pairs of blocks a drawn point needs
+GEOSNAP_SCALE, AQUARIUS_SCALE = 0.01074, 0.0179   # arcsec per pixel
 LONG_FROM_S = 5.0                         # the curves of the longest runs alone are drawn from here on, s
 
 
@@ -539,6 +540,7 @@ def read_gapped(cfg: Dict, out: str, name: str, pix: Dict) -> List[Dict]:
             if good.sum() < cfg["least_pixels"]:
                 continue
             runs.append(dict(v=a[:, good], t=np.array(q["t"]), frames=n0, dt=n0 * 0.012, quad=pix["quad"][use][good],
+                             **tiles(cfg, x[use][good], y[use][good], pix["quad"][use][good], GEOSNAP_SCALE),
                              name=f"{name} {nm} {L[q['i'][0]]['num']}-{L[q['i'][-1]]['num']}"))
     return runs
 
@@ -650,8 +652,72 @@ def quadrants(cfg: Dict, runs: Sequence[Dict]) -> List[Dict]:
             for j in (0, 1):
                 k = (x // 256 == i) & (y // 256 == j)
                 if [i, j] not in cfg["aq_bad_quadrants"] and k.sum() >= cfg["least_pixels"]:
-                    parts.append({**r, "v": r["v"][:, k], "px": r["px"][k], "name": f"{r['name']}, quadrant x{i} y{j}", "whole": f"{n} {r['name']}"})
+                    parts.append({**r, "v": r["v"][:, k], "px": r["px"][k], "name": f"{r['name']}, quadrant x{i} y{j}", "whole": f"{n} {r['name']}",
+                                  **tiles(cfg, x[k], y[k], np.zeros(k.sum(), int), AQUARIUS_SCALE)})
     return parts
+
+
+def tiles(cfg: Dict, x: np.ndarray, y: np.ndarray, quad: np.ndarray, scale: float) -> Dict[str, np.ndarray]:
+    """Number the square tiles that pixels fall into, for the spatial filter.
+
+    Parameters
+    ----------
+    cfg : dict
+        ``tile_arcsec``: side of the tiles, arcsec; missing or 0 for no filter.
+    x, y : ndarray of int, shape (npix,)
+        Pixel positions.
+    quad : ndarray of int, shape (npix,)
+        Readout quadrant; tiles do not cross quadrants.
+    scale : float
+        Pixel scale, arcsec per pixel.
+
+    Returns
+    -------
+    label : dict
+        ``tile`` (ndarray of int64, shape (npix,)), or empty without a filter.
+    """
+    if not cfg.get("tile_arcsec"):
+        return {}
+    n = max(1, int(round(float(cfg["tile_arcsec"]) / scale)))
+    return {"tile": np.asarray(quad, np.int64) * 10 ** 8 + np.asarray(y, np.int64) // n * 10 ** 4 + np.asarray(x, np.int64) // n}
+
+
+def tile_filter(tile: np.ndarray, least: int = 8):
+    """Make the function that takes the median of its tile out of each pixel.
+
+    Parameters
+    ----------
+    tile : ndarray of int, shape (npix,)
+        Tile of each pixel.
+    least : int, default 8
+        Fewest pixels of a tile; smaller tiles are left out.
+
+    Returns
+    -------
+    flat : callable
+        Takes an array of shape (npix,) and returns the filtered values of the pixels in large enough tiles, divided by the
+        scatter that the same filter leaves of white noise of unit scatter, so that white noise keeps its size.
+    """
+    order = np.argsort(tile, kind="stable")
+    cut = np.r_[0, np.flatnonzero(np.diff(tile[order])) + 1, len(tile)]
+    groups = [order[a:b] for a, b in zip(cut[:-1], cut[1:]) if b - a >= least]
+    if not groups:
+        raise SystemExit(f"no tile has {least} pixels; make the tiles larger")
+    n = np.array([len(g) for g in groups])
+    index = np.zeros((len(groups), n.max()), np.int64)
+    there = np.arange(n.max()) < n[:, None]
+    index[there] = np.concatenate(groups)
+    rows = np.arange(len(groups))
+
+    def raw(d: np.ndarray) -> np.ndarray:
+        """Values without the tile medians."""
+        a = np.where(there, d[index], np.inf)
+        q = np.sort(a, axis=1)
+        return (a - 0.5 * (q[rows, (n - 1) // 2] + q[rows, n // 2])[:, None])[there]
+
+    rng = np.random.default_rng(5)
+    left = float(np.sqrt(np.mean([nvf.robust(raw(rng.normal(size=len(tile)))[None])[0] ** 2 for _ in range(60)])))
+    return lambda d: raw(d) / left
 
 
 def time_curve(run: Dict, one: float, frame_s: float, times: Sequence[float]) -> List[Dict]:
@@ -661,6 +727,8 @@ def time_curve(run: Dict, one: float, frame_s: float, times: Sequence[float]) ->
     ----------
     run : dict
         ``v`` (shape (n, npix)), ``t`` (mid-times, s), ``frames`` (per image) and ``dt`` (time the frames of an image take, s).
+        With ``tile`` (from ``tiles``), the median of each tile is taken out of every difference of blocks first (spatial filter);
+        then at most 40 pairs per start time are measured, spread over the run.
     one : float
         Photon and read noise of one frame, ADU, taken out of the frames read and put back for all frames.
     frame_s : float
@@ -685,6 +753,7 @@ def time_curve(run: Dict, one: float, frame_s: float, times: Sequence[float]) ->
     t0, t1 = t[0] - 0.5 * dt_i, t[-1] + 0.5 * dt_i
     fill = len(t) * dt_i / (t1 - t0)
     rows = []
+    flat = tile_filter(run["tile"]) if "tile" in run else None
     cs = np.vstack([np.zeros((1, v.shape[1])), np.cumsum(v - v.mean(0, dtype=np.float64), axis=0, dtype=np.float64)])
     for T in times:
         if t1 - t0 < 2 * T * (1 - 1e-6) or T < 0.999 * dt_i:
@@ -699,10 +768,13 @@ def time_curve(run: Dict, one: float, frame_s: float, times: Sequence[float]) ->
             full = n * dt_i >= 0.6 * min(fill, 1.0) * T
             m = [(cs[b] - cs[a]) / (b - a) if q else None for a, b, q in zip(k[:-1], k[1:], full)]
             mid = [t[a:b].mean() if q else np.nan for a, b, q in zip(k[:-1], k[1:], full)]
-            for j in range(len(m) - 1):
-                if m[j] is None or m[j + 1] is None or abs(mid[j + 1] - mid[j] - T) > APART * T:
-                    continue
-                d = (m[j + 1] - m[j])[None]
+            js = [j for j in range(len(m) - 1) if m[j] is not None and m[j + 1] is not None and abs(mid[j + 1] - mid[j] - T) <= APART * T]
+            n_ind += len(js) * (ph == 0.0)
+            if flat is not None and len(js) > 40:
+                js = [js[i] for i in np.linspace(0, len(js) - 1, 40).astype(int)]
+            for j in js:
+                d = m[j + 1] - m[j]
+                d = (flat(d) if flat is not None else d)[None]
                 s = nvf.robust(d)
                 c = nvf.clipped_std(d, s)
                 white = one ** 2 / run["frames"] * (1 / n[j] + 1 / n[j + 1])
@@ -711,7 +783,6 @@ def time_curve(run: Dict, one: float, frame_s: float, times: Sequence[float]) ->
                 sq.append(raw[-1] - white / 2 + back)
                 ss.append(float(c[0] ** 2 / 2) - white / 2 + back)
                 sa.append(float(np.var(d)) / 2 - white / 2 + back)
-                n_ind += ph == 0.0
         if sq:
             rows.append(dict(seconds=float(T), sq=sq, sq_std=ss, sq_all=sa, raw_sq=raw, pairs=max(n_ind, 1)))
     return rows
@@ -886,7 +957,7 @@ def geosnap_runs(cfg: Dict, pix: Dict, keep: np.ndarray,
         for r in nvf.split_runs({**z, "v": code}, c["sets"][name], c, y):
             i, px = r[:, 0] // n, r[0] % n
             out.setdefault(name, []).append(dict(v=v[i][:, px], t=i * di, frames=co, dt=di, quad=quad[px], level=level[px], upper=y[px] >= c["split_y"],
-                                                 name=f"{name} image {i[0]}-{i[-1]}"))
+                                                 name=f"{name} image {i[0]}-{i[-1]}", **tiles(cfg, x[px], y[px], quad[px], GEOSNAP_SCALE)))
         del code
     return out
 
@@ -1281,7 +1352,9 @@ def lowgain(cfg: Dict, out: str, workers: int) -> None:
             if cal:
                 whole["level"] = whole["v"].mean(0, dtype=np.float64) - cal["zero"][whole["xy"][:, 1], whole["xy"][:, 0]]
                 ok = np.isfinite(whole["level"])
-                whole = {**whole, "v": whole["v"][:, ok], **{k: whole[k][ok] for k in ("quad", "level", "upper")}}
+                whole = {**whole, "v": whole["v"][:, ok], "xy": whole["xy"][ok], **{k: whole[k][ok] for k in ("quad", "level", "upper")}}
+            if "xy" in whole:
+                whole = {**whole, **tiles(cfg, whole["xy"][:, 0], whole["xy"][:, 1], whole["quad"], GEOSNAP_SCALE)}
             for r in apertures(cfg, [whole]):
                 own_noise, span = neighbor_noise(r), r["t"][-1] - r["t"][0] + r["dt"]
                 one = nvf.model_noise(r["level"], r["quad"], model) if cal else own_noise

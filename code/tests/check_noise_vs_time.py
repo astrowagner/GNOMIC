@@ -64,6 +64,34 @@ def nomic(folder, n, level, sig, slope, star, nod_at=None, gap_at=None):
         fits.writeto(f"{folder}/n_240426_{i:06d}.fits", np.round(im).astype(np.int32)[None], h)
 
 
+def filter_check(check, time_curve, tiles) -> None:
+    """Check the spatial filter on white noise, a pattern smooth over the tiles and a drift of each pixel.
+
+    Parameters
+    ----------
+    check : callable
+        Takes a text and whether it passed.
+    time_curve, tiles : callable
+        Functions of ``noise_vs_time.py``.
+    """
+    x, y = RNG.integers(0, 600, 9000), RNG.integers(0, 600, 9000)
+    lab = tiles({"tile_arcsec": 0.69}, x, y, (x > 300) * 1, 0.01074)
+    t, one = np.arange(400) * 1.0, 1.0
+    white = RNG.normal(size=(400, 9000))
+    smooth = np.cumsum(RNG.normal(size=400))[:, None] * 0.1 * np.sin(x / 200) + np.cumsum(RNG.normal(size=400))[:, None] * 0.1 * np.cos(y / 150)
+    pixel = np.cumsum(RNG.normal(0, 0.03, (400, 9000)), axis=0)
+    want = lambda T: 0.03 * np.sqrt((2 * T ** 2 + 1) / (6 * T))
+    got = {}
+    for n, v in (("white", white), ("white and smooth", white + smooth), ("white, smooth and drift", white + smooth + pixel)):
+        for f, extra in (("filtered", lab), ("not filtered", {})):
+            c = time_curve({"v": v, "t": t, "frames": 1, "dt": 1.0, **extra}, one, 1.0, [1.0, 10.0, 60.0])
+            got[n, f] = [float(np.sqrt(np.mean(r["sq"]) * r["seconds"])) for r in c]
+    q = [np.sqrt(1 + want(T) ** 2 * T) for T in (1, 10, 60)]
+    check("filter, noise over ideal at 1, 10, 60 s: " + "; ".join(f"{n}, {f} {np.round(v, 2)}" for (n, f), v in got.items()) + f"; expected with drift {np.round(q, 2)}",
+          np.allclose(got["white", "filtered"], 1, atol=0.03) and np.allclose(got["white and smooth", "filtered"], 1, atol=0.12)
+          and np.allclose(got["white, smooth and drift", "filtered"], q, rtol=0.06) and got["white and smooth", "not filtered"][2] > 2)
+
+
 def main(work):
     """Make the data, run the scripts and compare.
 
@@ -139,6 +167,9 @@ def main(work):
     check(f"gap, quadrants: runs of {n_sky} frames (three quadrants of one run; the 300 frames after it last under 60 s)", n_sky == [600] * 3)
     sys.path.insert(0, os.path.join(HERE, ".."))
     from noise_vs_time import combined_high, fixed_sets, time_curve, typical
+    # spatial filter: white noise keeps its size, a pattern smooth over the tiles goes, a drift of each pixel stays
+    from noise_vs_time import tiles
+    filter_check(check, time_curve, tiles)
     row = lambda T, v: dict(seconds=T, frames=T / 0.012, ratio=v, independent=9)
     h = combined_high({"geo_single": {"main": [row(0.012, 1), row(0.12, 1)]}, "geo_nod": {"long": [row(T, 2.0) for T in (0.6, 2.4, 15, 30, 60)]},
                        "geo_procyon": {"long": [row(T, 1.8) for T in (1.2, 2.4, 15, 30, 60, 120, 180)]}})
