@@ -1449,7 +1449,7 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, sim
     was calculated for is not known. In the upper panel every curve is scaled to Merak's ideal
     noise of one GeoSnap frame, as in the original figure.
     Every line keeps the same runs over its whole length; thin lines are the runs of a kind that reach 3 minutes.
-    Points with fewer than ``MIN_PAIRS`` independent pairs are not drawn.
+    Points with fewer than ``MIN_PAIRS`` independent pairs are not drawn. A dotted line bridges lengths without a value.
     """
     from gnomic_reduce.figures import style
     plt = style()
@@ -1491,8 +1491,11 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, sim
                 continue
             t, f, v = (np.array([q[c] for q in r]) for c in ("seconds", "frames", "ratio"))
             thin = {} if part == "main" or simple else {"lw": 1.0, "zorder": look["zorder"] - 0.5}
-            b.plot(t, v, label=label if part == "main" or simple else None, **{**look, **thin})
-            a.plot(f, v * ref / np.sqrt(f), **{**look, **thin})
+            for ax, u, w, name in ((b, t, v, label if part == "main" or simple else None), (a, f, v * ref / np.sqrt(f), None)):
+                cut = np.flatnonzero(t[1:] > 3 * t[:-1]) + 1
+                ax.plot(np.insert(u, cut, np.nan), np.insert(w, cut, np.nan), label=name, **{**look, **thin})
+                for i in cut:                         # no blocks of these lengths (pauses between files)
+                    ax.plot(u[i - 1:i + 1], w[i - 1:i + 1], **{**look, **thin, "ls": ":", "lw": 1.2})
             high = max(high, float(v.max()))
     if not simple:
         b.plot([], [], color="black", lw=1.0, label="Thin: Longest Runs Alone")
