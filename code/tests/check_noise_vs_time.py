@@ -136,7 +136,7 @@ def main(work):
 
     check(f"find: {[(q['frames'], os.path.basename(q['folder'])) for q in found]}", len(found) == 1 and 800 <= int(found[0]["frames"]) <= 900)
     n_sky = sorted(int(q["images"]) for q in used if q["kind"] == "aq_sky")
-    check(f"gap: runs of {n_sky} frames (the 300 after it last under 60 s and are left out)", n_sky == [600])
+    check(f"gap, quadrants: runs of {n_sky} frames (three quadrants of one run; the 300 frames after it last under 60 s)", n_sky == [600] * 3)
     v = [q["ratio"] for q in C["aq_sky"]]
     check(f"AQUARIUS white noise with a star: ratio {min(v):.3f} to {max(v):.3f}", 0.95 < min(v) and max(v) < 1.05)
     e = [q["ratio"] / np.sqrt(1 + (0.05 * q["seconds"]) ** 2 / 2 / (40 ** 2 * FT / q["seconds"])) for q in C["aq_long"]]
