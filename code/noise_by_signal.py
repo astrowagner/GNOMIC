@@ -218,6 +218,7 @@ def figure(out: str) -> None:
         b.plot(n, r["white_adu"] * np.sqrt(r["frames"] / n), color=col, ls=":", lw=1.3, label=lab)
     b.set(xscale="log", yscale="log", xlim=(60, 12000), ylim=(0.18, 4), xlabel="Number of Frames Averaged", ylabel="Noise per Pixel [DN]", title="White Noise Sets Where 1/f Takes Over")
     b.set_yticks([0.2, 0.5, 1, 2, 4], ["0.2", "0.5", "1", "2", "4"])
+    b.yaxis.set_minor_formatter(plt.NullFormatter())
     b.set_xticks([100, 1000, 10000], ["100", "1k", "10k"])
     a.legend(loc="upper center", bbox_to_anchor=(0.5, -0.2), frameon=False, ncol=1)
     b.legend(loc="upper center", bbox_to_anchor=(0.5, -0.2), frameon=False, ncol=2, columnspacing=1.0)
