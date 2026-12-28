@@ -30,6 +30,8 @@ Method
   and every GeoSnap curve is measured one aperture at a time. Pairs of blocks are counted per aperture.
 - **AQUARIUS quadrants:** one quadrant (x half 1, y half 0) is many times noisier than the others in most runs, with less noise
   in single frames. It is left out, and AQUARIUS is measured one quadrant at a time, as GeoSnap is one aperture at a time.
+- **Outliers:** a run (one aperture or quadrant) whose noise near 60 s is over 5 times the median of its curve is left out of the
+  curve and named in the output. ``runs_measured.csv`` keeps it, with ``kept`` 0.
 - **Low gain:** the pixels are those of the high-gain curves, less the surroundings of the star's positions of that night. The
   ideal is the photon and read noise from gains, read noise and zero levels measured on sky (``lowgain_calib.py``), as in high
   gain. Without that file it is the measured noise of neighboring images, a lower limit for the ratios, as for AQUARIUS.
@@ -96,6 +98,7 @@ CONFIG: Dict = {
     "aq_most_jumps": 5,
     "aq_npix": 8000,
     "aq_bad_quadrants": [[1, 0]],
+    "outlier": 5.0,
     "mask_percent": [0, 10],
     "mask_drawn": 10,
     "lowgain_data": nvf.ROOT + "/data/UT20261227/raw/GNOMIC_UT20261227_{:05d}.fits",
@@ -598,6 +601,24 @@ def apertures(cfg: Dict, runs: Sequence[Dict]) -> List[Dict]:
     return parts
 
 
+def typical(ratios: Sequence[float], most: float) -> List[bool]:
+    """Tell which runs of a curve have a noise near that of the others.
+
+    Parameters
+    ----------
+    ratios : sequence of float
+        Noise over ideal of each run, near 60 s.
+    most : float
+        Largest ratio kept, as a multiple of the median of ``ratios``.
+
+    Returns
+    -------
+    keep : list of bool
+        False for the runs above ``most`` times the median.
+    """
+    return [bool(r <= most * np.median(ratios)) for r in ratios]
+
+
 def quadrants(cfg: Dict, runs: Sequence[Dict]) -> List[Dict]:
     """Split AQUARIUS runs into one run per detector quadrant, without the bad ones.
 
@@ -841,7 +862,7 @@ def measure(cfg: Dict, out: str, workers: int, geosnap: bool = True) -> Tuple[Di
 
     def add(kind: str, label: str, runs: List[Dict], frame_s: float, ideal_of) -> None:
         """Measure ``runs`` and keep their joint curve as ``kind``; ``ideal_of`` gives a run's ideal noise of one frame."""
-        cs = []
+        cs, near60 = [], []
         for r in runs:
             one = ideal_of(r)
             span = r["t"][-1] - r["t"][0] + r["dt"]
@@ -853,7 +874,14 @@ def measure(cfg: Dict, out: str, workers: int, geosnap: bool = True) -> Tuple[Di
                 used.append(dict(kind=kind, run=r["name"], images=len(r["t"]), seconds=round(span, 1), pixels=r["v"].shape[1], one_frame_adu=round(one, 3),
                                  ratio_near_60s=round(near["ratio"], 3), at_s=round(near["seconds"], 1)))
                 r["own"] = own
+                near60.append(near["ratio"])
         if cs:
+            keep = typical(near60, cfg["outlier"])
+            for q, k in zip(used[-len(cs):], keep):
+                q["kept"] = int(k)
+                if not k:
+                    print(f"left out of {kind}, over {cfg['outlier']:g} times the median: {q['run']}, {q['ratio_near_60s']} x ideal", flush=True)
+            cs = [c for c, k in zip(cs, keep) if k]
             kinds[kind] = dict(label=label, rows=combine(cs, frame_s), runs=len(cs), frame_s=frame_s)
             print(f"{kind}: {len(cs)} runs", flush=True)
             for T in REPORT_S:
