@@ -1440,7 +1440,7 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, sim
     mask_drawn : float, default 10
         Percentage of pixels left out of ``geo_nod_masked``, for the legend.
     simple : bool, default False
-        Whether to draw only the ideal, the sqrt(N) scaling, the expected GeoSnap curve, AQUARIUS in 2021, the longest runs
+        Whether to draw only the ideal, the sqrt(N) scaling, the expected GeoSnap curve, AQUARIUS as traced from the original figure, the longest runs
         of GeoSnap in high gain (Procyon) and low gain (Merak), and the darks in high gain.
 
     Notes
@@ -1472,7 +1472,6 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, sim
     }
     if simple:
         looks = {
-            "aq_2021": ("AQUARIUS (2021)", dict(color="black", lw=2.0, zorder=6)),
             "geo_procyon": ("GeoSnap High Gain (Procyon)", dict(color=blue, lw=2.0, zorder=7)),
             "low_200": ("GeoSnap Low Gain (Merak)", dict(color="#D6247F", lw=2.0, zorder=8)),
             "geo_dark": ("GeoSnap High Gain, Dark", dict(color="#6B6B6B", lw=1.6, ls="-.", zorder=3)),
@@ -1503,9 +1502,7 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, sim
                                        ("geosnap_expected_trace.csv", "GeoSnap Expected, Original Figure", dict(color="#E07B39", lw=1.5), 0.012)):
         p = os.path.join(samples, name)
         if simple:
-            if name.startswith("aquarius"):
-                continue
-            label, look = "GeoSnap (Expected)", {**look, "lw": 2.0}
+            label, look = ("AQUARIUS (2021)", {**look, "lw": 2.0, "color": "black"}) if name.startswith("aquarius") else ("GeoSnap (Expected)", {**look, "lw": 2.0})
         if os.path.exists(p):
             c = np.genfromtxt(p, delimiter=",", names=True)
             a.plot(c["frames"], c["noise"] * ref / c["noise"][0], label=label, zorder=4, **look)
