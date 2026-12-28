@@ -138,7 +138,14 @@ def main(work):
     n_sky = sorted(int(q["images"]) for q in used if q["kind"] == "aq_sky")
     check(f"gap, quadrants: runs of {n_sky} frames (three quadrants of one run; the 300 frames after it last under 60 s)", n_sky == [600] * 3)
     sys.path.insert(0, os.path.join(HERE, ".."))
-    from noise_vs_time import fixed_sets, time_curve, typical
+    from noise_vs_time import combined_high, fixed_sets, time_curve, typical
+    row = lambda T, v: dict(seconds=T, frames=T / 0.012, ratio=v, independent=9)
+    h = combined_high({"geo_single": {"main": [row(0.012, 1), row(0.12, 1)]}, "geo_nod": {"long": [row(T, 2.0) for T in (0.6, 2.4, 15, 30, 60)]},
+                       "geo_procyon": {"long": [row(T, 1.8) for T in (1.2, 2.4, 15, 30, 60, 120, 180)]}})
+    v = [q["ratio"] for q in h if q["seconds"] >= 0.6]
+    check("combined high gain: all lengths once, Merak before the overlap, Procyon after it, no step between",
+          [q["seconds"] for q in h] == [0.012, 0.12, 0.6, 2.4, 15, 30, 60, 120, 180] and v[:3] == [2.0] * 3 and np.allclose(v[4:], 1.8)
+          and abs(v[3] - np.sqrt(0.5 * 4 + 0.5 * 3.24)) < 1e-9)
     # files of four images and 15 s of pause, with a drift per pixel: halves of one file must not pass for blocks 5 to 15 s apart
     t = (np.arange(4) * 1.2 + np.arange(30)[:, None] * 19.8).ravel()
     drift = RNG.normal(0, 0.1, 4000)

@@ -60,6 +60,8 @@ run_curves.csv, run_curves_masked.csv, run_curves_lowgain.csv
 noise_vs_time_fixed.csv
     The curves that are drawn: the same runs with the same weights at every block length (``fixed_sets``). In
     noise_vs_time.csv and the tables like it, the runs change along a curve, which can put steps into it.
+noise_vs_time_high_combined.csv
+    The one high-gain curve of the simplified figure (``combined_high``).
 noise_vs_time.png, noise_two_panels.png, noise_two_panels_simple.png, aquarius_runs.png
     Noise over ideal against time; the same below the noise in DN against the number of frames; that with few
     curves; each AQUARIUS run by itself.
@@ -1352,6 +1354,48 @@ def drawn(curves: Dict, kind: str, part: str, least_s: float = LONG_FROM_S) -> L
     return [q for q in curves.get(kind, {}).get(part, []) if q["independent"] >= MIN_PAIRS and (part == "main" or q["seconds"] >= least_s)]
 
 
+def combined_high(curves: Dict) -> List[Dict]:
+    """Join the high-gain curves of GeoSnap on sky into one from one frame to 3 minutes.
+
+    Single frames (``geo_single``) are used below the shortest block of the longest streamed run on Merak (``geo_nod``), that run
+    up to the first block length at which Procyon has pairs across its pauses (``geo_procyon``), and Procyon's longest runs
+    beyond the end of the Merak run. Where both have values, the squared ratios are averaged with a weight that moves from
+    Merak to Procyon in proportion to the logarithm of time, so that neither end has a step.
+
+    Parameters
+    ----------
+    curves : dict
+        Curves of ``fixed_sets`` by kind.
+
+    Returns
+    -------
+    rows : list of dict
+        ``seconds``, ``frames``, ``ratio``, ``independent`` and ``procyon`` (weight of Procyon, 0 to 1); empty when a curve is
+        missing or the two do not overlap.
+    """
+    one, m, p = drawn(curves, "geo_single", "main"), drawn(curves, "geo_nod", "long", 0.0), drawn(curves, "geo_procyon", "long", 0.0)
+    if not (one and m and p):
+        return []
+    gap = [i for i in range(1, len(p)) if p[i]["seconds"] > 3 * p[i - 1]["seconds"]]
+    p = p[gap[-1]:] if gap else p
+    a, b = p[0]["seconds"], m[-1]["seconds"]
+    if a >= b:
+        return []
+
+    def at(rows: List[Dict], T: float) -> float:
+        """Squared ratio of a curve at ``T`` seconds, interpolated in the logarithm of time."""
+        return float(np.interp(np.log(T), np.log([q["seconds"] for q in rows]), [q["ratio"] ** 2 for q in rows]))
+
+    out = [dict(q, procyon=0.0) for q in one if q["seconds"] < m[0]["seconds"]] + [dict(q, procyon=0.0) for q in m if q["seconds"] <= a]
+    for q in m:
+        T = q["seconds"]
+        if T > a:
+            w = float(np.log(T / a) / np.log(b / a))
+            out.append(dict(q, ratio=float(np.sqrt((1 - w) * at(m, T) + w * at(p, T))), procyon=round(w, 3)))
+    out += [dict(q, procyon=1.0) for q in p if q["seconds"] > b]
+    return [{k: q[k] for k in ("seconds", "frames", "ratio", "independent", "procyon")} for q in out]
+
+
 def figure(out: str, curves: Dict, info: Dict, trace: Optional[str]) -> None:
     """Draw noise over ideal against time averaged, and the AQUARIUS runs one by one.
 
@@ -1440,8 +1484,8 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, sim
     mask_drawn : float, default 10
         Percentage of pixels left out of ``geo_nod_masked``, for the legend.
     simple : bool, default False
-        Whether to draw only the ideal, the sqrt(N) scaling, the expected GeoSnap curve, AQUARIUS as traced from the original figure, the longest runs
-        of GeoSnap in high gain (Procyon) and low gain (Merak), and the darks in high gain.
+        Whether to draw only the ideal, the sqrt(N) scaling, the expected GeoSnap curve, AQUARIUS as traced from the original figure, GeoSnap in high
+        gain (``combined_high``), the longest run in low gain (Merak), and the darks in high gain.
 
     Notes
     -----
@@ -1471,8 +1515,9 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, sim
         "aq_2021": ("AQUARIUS (Test of 2021)", dict(color="black", lw=1.3, ls=":", zorder=5)),
     }
     if simple:
+        curves = {**curves, "high": {"main": combined_high(curves), "long": []}}
         looks = {
-            "geo_procyon": ("GeoSnap High Gain (Procyon)", dict(color=blue, lw=2.0, zorder=7)),
+            "high": ("GeoSnap High Gain (Merak, Procyon)", dict(color=blue, lw=2.0, zorder=7)),
             "low_200": ("GeoSnap Low Gain (Merak)", dict(color="#D6247F", lw=2.0, zorder=8)),
             "geo_dark": ("GeoSnap High Gain, Dark", dict(color="#6B6B6B", lw=1.6, ls="-.", zorder=3)),
         }
@@ -1589,6 +1634,9 @@ def main(argv: Sequence[str]) -> int:
     if curves.get("geo_single"):
         two_panels(out, cfg["geosnap_samples"], curves, cfg["mask_drawn"])
         two_panels(out, cfg["geosnap_samples"], curves, simple=True)
+        high = combined_high(curves)
+        if high:
+            write_rows(os.path.join(out, "noise_vs_time_high_combined.csv"), high)
     print(f"written to {out}")
     return 0
 
