@@ -133,7 +133,7 @@ CARDS = ("DATE-OBS", "TIME-OBS", "OBJNAME", "LOFFSETX", "LOFFSETY", "ROFFSETX", 
 REPORT_S = (2.4, 10, 20, 30, 60, 120, 180)
 APART = 0.2                               # two blocks count when their mean times differ by the block length within this fraction
 MIN_PAIRS = 3                             # independent pairs of blocks a drawn point needs
-SIMPLE_TO_S = 230.0                       # longest time drawn in the simplified figure for the curves measured here, s
+SIMPLE_TO_S = 180.0                       # where every curve of the simplified figure ends, s
 GEOSNAP_SCALE, AQUARIUS_SCALE = 0.01074, 0.0179   # arcsec per pixel
 LONG_FROM_S = 5.0                         # the curves of the longest runs alone are drawn from here on, s
 
@@ -1551,6 +1551,33 @@ def figure(out: str, curves: Dict, info: Dict, trace: Optional[str]) -> None:
             plt.close(fig)
 
 
+def end_at(seconds: np.ndarray, frames: np.ndarray, ratio: np.ndarray, end_s: float) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """End a curve of noise over ideal exactly at a given time.
+
+    Parameters
+    ----------
+    seconds : ndarray, shape (m,)
+        Time averaged, increasing, in s.
+    frames : ndarray, shape (m,)
+        Frames averaged.
+    ratio : ndarray, shape (m,)
+        Noise over ideal.
+    end_s : float
+        Time at which the curve ends, in s. The last point is interpolated linearly in the logarithms of time, frames and
+        ratio; a curve that stops earlier is returned as it is.
+
+    Returns
+    -------
+    seconds, frames, ratio : ndarray, shape (k,)
+        The points before ``end_s`` and the one at ``end_s``.
+    """
+    if seconds[-1] < end_s * (1 - 1e-9):
+        return seconds, frames, ratio
+    k = seconds < end_s * (1 - 1e-9)
+    f, v = (float(np.exp(np.interp(np.log(end_s), np.log(seconds), np.log(q)))) for q in (frames, ratio))
+    return np.append(seconds[k], end_s), np.append(frames[k], f), np.append(ratio[k], v)
+
+
 def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, simple: bool = False,
                filtered: Optional[Dict] = None) -> None:
     """Draw noise in DN against frames averaged above noise over ideal against time averaged.
@@ -1571,8 +1598,9 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, sim
         For the simplified figure: spatially filtered curves (``tile_arcsec``) of the same runs, drawn dashed.
     simple : bool, default False
         Whether to draw only the ideal, the sqrt(N) scaling, the MIRAC curve, the six long AQUARIUS runs, GeoSnap in high gain
-        (``combined_high``) and its longest run in low gain (Merak). The ratio axis is then logarithmic
-        instead of linear.
+        (``combined_high``) and its longest run in low gain (Merak). Every
+        curve then ends at ``SIMPLE_TO_S``, where its ratio is printed (not for the ideal and the sqrt(N) scaling), and the
+        ratio axis is logarithmic instead of linear.
 
     Notes
     -----
@@ -1609,20 +1637,44 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, sim
             "high": ("GeoSnap High Gain (Merak, Procyon)", dict(color=blue, lw=2.0, zorder=7)),
             "low_200": ("GeoSnap Low Gain (Merak)", dict(color="#D6247F", lw=2.0, zorder=8)),
         }
-    n = np.array([1.0, 3e4])
+    ends = []                                     # curve, kind, last time, last ratio, color
+
+    def ended(rows: List[Dict]) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Thin a curve (``spaced``) and end it at ``SIMPLE_TO_S`` (``end_at``).
+
+        Parameters
+        ----------
+        rows : list of dict
+            Points of one curve with ``seconds``, ``frames`` and ``ratio``.
+
+        Returns
+        -------
+        seconds, frames, ratio : ndarray, shape (k,)
+            The curve as drawn.
+        """
+        t, f, v = end_at(*(np.array([q[c] for q in rows], float) for c in ("seconds", "frames", "ratio")), SIMPLE_TO_S)
+        keep = {q["seconds"] for q in spaced([q for q in rows if q["seconds"] <= SIMPLE_TO_S])}
+        k = np.array([q in keep for q in t])
+        k[-1] = True
+        return t[k], f[k], v[k]
+
+    n = np.array([1.0, SIMPLE_TO_S / 0.012 if simple else 3e4])
+    whole = (0.001, SIMPLE_TO_S if simple else 1e4)       # extent of the lines of constant ratio, s
     a.plot(n, ref / np.sqrt(n), color=ideal, lw=1.6, label="Poisson + Read Noise (Ideal)", zorder=4)
-    b.axhline(1, color=ideal, lw=1.6, zorder=2)
+    b.plot(whole, (1, 1), color=ideal, lw=1.6, zorder=2)
     one = curves["geo_single"]["main"][0]["ratio"] * ref
     a.plot(n, one / np.sqrt(n), color="#9B30C8", lw=1.1, ls=(0, (4, 3)), label="sqrt(N) Scaling of One Frame", zorder=5)
-    b.axhline(one / ref, color="#9B30C8", lw=1.1, ls=(0, (4, 3)), zorder=3)
+    b.plot(whole, (one / ref,) * 2, color="#9B30C8", lw=1.1, ls=(0, (4, 3)), zorder=3)
     high = 1.0
     for k, (label, look) in looks.items():
         for part in ("main", "long"):
             r = drawn(curves, k, part, *((0.0,) if simple else ()))
-            r = spaced([q for q in r if q["seconds"] <= SIMPLE_TO_S]) if simple else r
             if not r or simple and part == "main" and curves[k]["long"]:
                 continue
             t, f, v = (np.array([q[c] for q in r]) for c in ("seconds", "frames", "ratio"))
+            if simple:
+                t, f, v = ended(r)
+                ends.append((k, "total", t[-1], v[-1], look["color"]))
             thin = {} if part == "main" or simple else {"lw": 1.0, "zorder": look["zorder"] - 0.5}
             both = ((b, t, v, label if part == "main" or simple else None), (a, f, v * ref / np.sqrt(f), None))
             for ax, u, w, name in both:
@@ -1632,8 +1684,8 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, sim
                     ax.plot(u[i - 1:i + 1], w[i - 1:i + 1], **{**look, **thin, "ls": ":", "lw": 1.2})
             high = max(high, float(v.max()))
         if simple and k in filtered:
-            r = spaced([q for q in drawn(filtered, k, "long" if filtered[k]["long"] else "main", 0.0) if q["seconds"] <= SIMPLE_TO_S])
-            t, f, v = (np.array([q[c] for q in r]) for c in ("seconds", "frames", "ratio"))
+            t, f, v = ended(drawn(filtered, k, "long" if filtered[k]["long"] else "main", 0.0))
+            ends.append((k, "filtered", t[-1], v[-1], look["color"]))
             dash = {**look, "ls": (0, (4, 1.6)), "lw": 1.6}
             b.plot(t, v, **dash)
             a.plot(f, v * ref / np.sqrt(f), **dash)
@@ -1650,26 +1702,35 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, sim
             label, look = "GeoSnap (MIRAC, Lab)", {**look, "lw": 2.0}
         if os.path.exists(p):
             c = np.genfromtxt(p, delimiter=",", names=True)
-            a.plot(c["frames"], c["noise"] * ref / c["noise"][0], label=label, zorder=4, **look)
-            v = c["noise"] / c["noise"][0] * np.sqrt(c["frames"])
-            b.plot(c["frames"] * frame_s, v, zorder=4, **look)
+            f, v = c["frames"], c["noise"] / c["noise"][0] * np.sqrt(c["frames"])
+            t = f * frame_s
+            if simple:
+                t, f, v = end_at(t, f, v, SIMPLE_TO_S)
+                ends.append(("mirac", "total", t[-1], v[-1], "#A8501A"))      # darker than its line, to be readable
+            a.plot(f, v * ref / np.sqrt(f), label=label, zorder=4, **look)
+            b.plot(t, v, zorder=4, **look)
             high = max(high, float(v.max())) if simple else high
     a.set(title="Total Noise Against Frames", xscale="log", yscale="log", xlim=(0.7, 4.5e4), ylim=(0.13, ref * 1.8),
           xlabel="Number of Frames Averaged", ylabel="Total Noise [DN]")
     marks = [(180 / FRAME_AQ, "3 min, AQUARIUS"), (180 / 0.012, "3 min, High Gain")]
     if curves.get("low_200"):
         marks.append((180 / 0.2, "3 min, Low Gain"))
+    dashed = (0, (5, 3)) if simple else "-"
     for x, text in marks:
-        a.axvline(x, color="red", lw=1.5, zorder=2)
+        a.axvline(x, color="red", lw=1.5, ls=dashed, zorder=2)
         a.text(x * 0.88, ref * 1.55, text, color="#C00000", rotation=90, ha="right", va="top", fontsize=7)
     b.set(title="Noise Relative to Ideal Against Time", xscale="log", xlim=(0.008, 700), ylim=(0, high * 1.08),
           xlabel="Time Averaged [s]", ylabel="Noise / Ideal")
-    b.axvline(180, color="red", lw=1.5, zorder=2)
-    b.text(180 * 0.86, high * 1.04, "3 min", color="#C00000", rotation=90, ha="right", va="top", fontsize=7)
+    b.axvline(180, color="red", lw=1.5, ls=dashed, zorder=2)
+    b.text(180 * 0.86, 10 if simple else high * 1.04, "3 min", color="#C00000", rotation=90, ha="right", va="top", fontsize=7)
     b.set_yticks(range(0, int(high * 1.08) + 1, 2))
     if simple:
-        b.set(yscale="log", ylim=(0.9, high * 1.15))
-        b.set_yticks([1, 2, 3, 5, 10][:5 if high * 1.15 > 10 else 4])
+        b.set(yscale="log", ylim=(0.9, 11))
+        b.set_yticks([1, 2, 3, 5, 10])
+        for k, kind, t_end, v_end, color in ends:
+            print(f"at {t_end:g} s: {k} ({kind}) {v_end:.3f} times ideal")
+            if t_end == SIMPLE_TO_S:
+                b.text(SIMPLE_TO_S * 1.08, v_end, f"{v_end:.1f}", color=color, ha="left", va="center", fontsize=7)
         b.yaxis.set_major_formatter("{x:g}")
         b.yaxis.set_minor_formatter(plt.NullFormatter())
     b.minorticks_on()
