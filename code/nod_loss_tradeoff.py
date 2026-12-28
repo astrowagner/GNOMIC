@@ -234,7 +234,7 @@ def plot(out: str) -> None:
 
     Notes
     -----
-    Both panels are for low gain, spatially filtered. The upper one subtracts the mean of both neighbors. Lines are thin and
+    Both panels are for low gain, spatially filtered, in shades of the pink that low gain has in ``noise_vs_time.py``. The upper one subtracts the mean of both neighbors. Lines are thin and
     dotted where fewer than ``noise_vs_time.MIN_PAIRS`` differences are independent. The points (``REAL_NODS``) are for the
     fitted brightness of a source and not for single pixels; about 40 s were lost per nod in both of their nod times.
     """
@@ -245,18 +245,19 @@ def plot(out: str) -> None:
     fig, (a, b) = plt.subplots(2, 1, figsize=(7.2, 8.0), constrained_layout=True)
     red = dict(color="red", lw=1.5, ls=(0, (5, 3)), zorder=2)
     lost = (13, 38, 60, 90, 120)
+    pinks = ("#F07FB6", "#D6247F", "#A3155E", "#6E0B3E", "#35041D")
     for i, L in enumerate(lost):
-        q = sorted((r for r in rows if r["method"] == "both" and r["lost_s"] == L), key=lambda r: r["settled_s"])
+        q = sorted((r for r in rows if r["method"] == "both" and r["lost_s"] == L and r["settled_s"] <= 180), key=lambda r: r["settled_s"])
         T, v, k = (np.array([r[c] for r in q]) for c in ("settled_s", "at_clock", "independent"))
-        color = plt.get_cmap("viridis")(0.85 * i / (len(lost) - 1))
+        color = pinks[i]
         firm = k >= nvt.MIN_PAIRS
         m = int(firm.sum())
-        a.plot(T[:m], v[:m], color=color, lw=2, zorder=4, label=f"{L} s Lost per Nod")
+        a.plot(T[:m], v[:m], color=color, lw=2, zorder=4)
         a.plot(T[m - 1:], v[m - 1:], color=color, lw=1.3, ls=":", zorder=4)
         j = int(np.argmin(v))
         a.plot(T[j], v[j], "o", color=color, ms=6, zorder=5)
         e = int(np.argmin(abs(T - 180)))
-        a.text(186, v[e], f"{v[e]:.1f}", color="black", ha="left", va="top", fontsize=7)
+        a.text(184, v[e], f"{v[e]:.1f}  ({L} s Lost per Nod)", color="black", ha="left", va="center", fontsize=7)
         print(f"{L} s lost: lowest {v[j]:.2f} at {T[j]:g} s; 60 s {v[T == 60][0]:.2f}, 180 s {v[e]:.2f}")
     a.plot([], [], "o", color="black", ms=6, label="Best Settled Time")
     a.plot([], [], color="black", lw=1.3, ls=":", label="Fewer Than 3 Independent Nods")
@@ -264,13 +265,13 @@ def plot(out: str) -> None:
     a.text(174, 4.0, "3 min", color="#C00000", rotation=90, ha="right", va="top", fontsize=7)
     a.set(title="Low Gain, Spatially Filtered, Loss of Time Included", xlabel="Settled Time per Nod [s]", ylabel="Noise at Equal Clock Time / Ideal",
           xlim=(0, 250), ylim=(1, 4.2))
-    for T, color in ((60, "#1F5FC4"), (180, "#D6247F")):
-        for method, ls in (("both", "-"), ("pair", (0, (4, 1.6)))):
+    for T, color in ((60, "#5E0B35"), (180, "#D6247F")):
+        for method, lw in (("both", 2.6), ("pair", 1.0)):
             L = sorted({r["lost_s"] for r in rows if r["method"] == method and r["settled_s"] == T and 0 <= r["lost_s"] <= 150})
             best = [min(r["at_clock"] for r in rows if r["method"] == method and r["lost_s"] == q) for q in L]
             own = [next(r["at_clock"] for r in rows if r["method"] == method and r["lost_s"] == q and r["settled_s"] == T) for q in L]
             extra = 100 * (np.array(own) / best - 1)
-            b.plot(L, extra, color=color, lw=2 if method == "both" else 1.5, ls=ls, zorder=4,
+            b.plot(L, extra, color=color, lw=lw, zorder=4,
                    label=("3-Minute Nods" if T == 180 else "60 s Nods") + (", Both Neighbors Subtracted" if method == "both" else ", One Neighbor Subtracted"))
             print(T, method, "extra noise, percent:", {int(q): round(float(e), 1) for q, e in zip(L, extra)})
     for x, (label, v, e), mark in zip((37, 39), REAL_NODS, ("o", "s")):
@@ -291,7 +292,7 @@ def plot(out: str) -> None:
         for sp in ax.spines.values():
             sp.set_visible(True)
         ax.text(-0.075, 1.02, letter, transform=ax.transAxes, fontsize=11, fontweight="bold", va="bottom")
-    a.legend(loc="upper left", bbox_to_anchor=(0.12, 1.0), ncols=2, fontsize=7, frameon=False)
+    a.legend(loc="upper left", bbox_to_anchor=(0.3, 1.0), ncols=1, fontsize=7, frameon=False)
     b.legend(loc="upper right", bbox_to_anchor=(0.88, 0.71), fontsize=7, frameon=False)
     fig.savefig(os.path.join(out, "gnomic_nod_loss.png"), dpi=300)
     plt.close(fig)
