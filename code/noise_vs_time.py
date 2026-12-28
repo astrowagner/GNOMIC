@@ -1544,10 +1544,10 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, sim
     if not simple:
         b.plot([], [], color="black", lw=1.0, label="Thin: Longest Runs Alone")
     for name, label, look, frame_s in (("aquarius_trace.csv", "AQUARIUS, Original Figure", dict(color="#B8860B", lw=1.3), FRAME_AQ),
-                                       ("geosnap_expected_trace.csv", "GeoSnap Expected, Original Figure", dict(color="#E07B39", lw=1.5), 0.012)):
+                                       ("geosnap_expected_trace.csv", "GeoSnap (MIRAC), Original Figure", dict(color="#E07B39", lw=1.5), 0.012)):
         p = os.path.join(samples, name)
         if simple:
-            label, look = ("AQUARIUS (2021)", {**look, "lw": 2.0, "color": "black"}) if name.startswith("aquarius") else ("GeoSnap (Expected)", {**look, "lw": 2.0})
+            label, look = ("AQUARIUS (2021)", {**look, "lw": 2.0, "color": "black"}) if name.startswith("aquarius") else ("GeoSnap (MIRAC)", {**look, "lw": 2.0})
         if os.path.exists(p):
             c = np.genfromtxt(p, delimiter=",", names=True)
             a.plot(c["frames"], c["noise"] * ref / c["noise"][0], label=label, zorder=4, **look)
