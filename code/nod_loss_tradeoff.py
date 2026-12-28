@@ -234,50 +234,70 @@ def plot(out: str) -> None:
 
     Notes
     -----
-    Both panels are for low gain, spatially filtered. The lower one uses no blue or pink, which stand for high and low gain
-    in the figure of ``noise_vs_time.py``. The upper one subtracts the mean of both neighbors. Lines are thin and
+    Both panels are for low gain, spatially filtered. Color is the time lost per nod in both, which is the horizontal axis of
+    the lower one; the symbols mark the same nods in both. The upper one subtracts the mean of both neighbors. Lines are thin and
     dotted where fewer than ``noise_vs_time.MIN_PAIRS`` differences are independent. The points (``REAL_NODS``) are for the
     fitted brightness of a source and not for single pixels; about 40 s were lost per nod in both of their nod times.
     """
     from gnomic_reduce.figures import style
+    from matplotlib.collections import LineCollection
     plt = style()
     with open(os.path.join(out, "nod_loss_filtered.csv"), newline="") as fh:
         rows = [{k: v if k == "method" else float(v) for k, v in q.items()} for q in csv.DictReader(fh)]
     fig, (a, b) = plt.subplots(2, 1, figsize=(7.2, 8.0), constrained_layout=True)
     red = dict(color="red", lw=1.5, ls=(0, (5, 3)), zorder=2)
     lost = (13, 38, 60, 90, 120)
-    viridis = plt.get_cmap("viridis")
-    for i, L in enumerate(lost):
+    marks = {60: ("D", "60 s Nods"), 180: ("^", "3-Minute Nods")}
+
+    def shade(L):
+        """Color of a time lost per nod ``L``, s: viridis, evenly spaced over ``lost``, for both panels."""
+        return plt.get_cmap("viridis")(np.interp(L, lost + (150,), [0.85 * i / 4 for i in range(5)] + [0.95]))
+
+    for L in lost:
         q = sorted((r for r in rows if r["method"] == "both" and r["lost_s"] == L and r["settled_s"] <= 180), key=lambda r: r["settled_s"])
         T, v, k = (np.array([r[c] for r in q]) for c in ("settled_s", "at_clock", "independent"))
-        color = viridis(0.85 * i / (len(lost) - 1))
+        color = shade(L)
         firm = k >= nvt.MIN_PAIRS
         m = int(firm.sum())
         a.plot(T[:m], v[:m], color=color, lw=2, zorder=4)
         a.plot(T[m - 1:], v[m - 1:], color=color, lw=1.3, ls=":", zorder=4)
         j = int(np.argmin(v))
-        a.plot(T[j], v[j], "o", color=color, ms=6, zorder=5)
+        a.plot(T[j], v[j], "o", color="white", mec=color, mew=1.6, ms=6, zorder=5)
         e = int(np.argmin(abs(T - 180)))
-        a.text(184, v[e], f"{v[e]:.1f}  ({L} s Lost per Nod)", color="black", ha="left", va="center", fontsize=7)
+        for at, (mark, _) in marks.items():
+            a.plot(at, v[T == at], mark, color=color, mec="black", mew=0.7, ms=6.5, zorder=6, clip_on=False)
+        a.text(187, v[e], f"{v[e]:.1f}  ({L} s Lost per Nod)", color="black", ha="left", va="center", fontsize=7)
         print(f"{L} s lost: lowest {v[j]:.2f} at {T[j]:g} s; 60 s {v[T == 60][0]:.2f}, 180 s {v[e]:.2f}")
-    a.plot([], [], "o", color="black", ms=6, label="Best Settled Time")
+    a.plot([], [], "o", color="white", mec="black", mew=1.6, ms=6, label="Best Settled Time")
+    for mark, name in marks.values():
+        a.plot([], [], mark, color="#9A9A9A", mec="black", mew=0.7, ms=6.5, label=name)
     a.plot([], [], color="black", lw=1.3, ls=":", label="Fewer Than 3 Independent Nods")
     a.axvline(180, **red)
     a.text(174, 4.0, "3 min", color="#C00000", rotation=90, ha="right", va="top", fontsize=7)
     a.set(title="Low Gain, Spatially Filtered, Loss of Time Included", xlabel="Settled Time per Nod [s]", ylabel="Noise at Equal Clock Time / Ideal",
           xlim=(0, 250), ylim=(1, 4.2))
-    for T, color in ((60, viridis(0.62)), (180, viridis(0.0))):
-        for method, lw in (("both", 2.6), ("pair", 1.0)):
+    for T, (mark, name) in marks.items():
+        for method, lw in (("both", 3.0), ("pair", 1.2)):
             L = sorted({r["lost_s"] for r in rows if r["method"] == method and r["settled_s"] == T and 0 <= r["lost_s"] <= 150})
             best = [min(r["at_clock"] for r in rows if r["method"] == method and r["lost_s"] == q) for q in L]
             own = [next(r["at_clock"] for r in rows if r["method"] == method and r["lost_s"] == q and r["settled_s"] == T) for q in L]
             extra = 100 * (np.array(own) / best - 1)
-            b.plot(L, extra, color=color, lw=lw, zorder=4,
-                   label=("3-Minute Nods" if T == 180 else "60 s Nods") + (", Both Neighbors Subtracted" if method == "both" else ", One Neighbor Subtracted"))
+            x = np.linspace(0, L[-1], 301)
+            y = np.interp(x, L, extra)
+            xy = np.stack([x, y], 1)
+            b.add_collection(LineCollection(np.stack([xy[:-1], xy[1:]], 1), colors=shade(0.5 * (x[1:] + x[:-1])), linewidths=lw, zorder=4, capstyle="round"))
+            if method == "both":
+                q = np.array(lost, float)
+                b.scatter(q, np.interp(q, L, extra), c=shade(q), marker=mark, s=40, edgecolors="black", linewidths=0.7, zorder=6, clip_on=False)
             print(T, method, "extra noise, percent:", {int(q): round(float(e), 1) for q, e in zip(L, extra)})
     for x, (label, v, e), mark in zip((37, 39), REAL_NODS, ("o", "s")):
         b.errorbar(x, v, e, color="black", marker=mark, ms=5, lw=1.2, capsize=2.5, ls="none", zorder=6, label=label)
     gray = "#4D4D4D"
+    for mark, name in marks.values():
+        b.plot([], [], mark, color="#9A9A9A", mec="black", mew=0.7, ms=6.5, label=name)
+    b.plot([], [], color="#7F7F7F", lw=3.0, label="Thick: Both Neighbors Subtracted")
+    b.plot([], [], color="#7F7F7F", lw=1.2, label="Thin: One Neighbor Subtracted")
+    b.plot([], [], ls="none", label="Colors: Time Lost per Nod, as in (a)")
     b.axvline(MEASURED_S["one"], color=gray, lw=1.2, ls=(0, (5, 3)), zorder=2)
     b.axvspan(*MEASURED_S["both"], color="#D9D9D9", zorder=1)
     b.text(14.5, 52.5, "AO, One Side:\n13 s", color=gray, fontsize=7, ha="left", va="top")
