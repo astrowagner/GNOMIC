@@ -90,17 +90,25 @@ def main(argv: Sequence[str]) -> int:
     out = a.out or cfg["out"]
     g = {**nvf.CONFIG, **cfg.get("geosnap_config", {})}
     pix = dict(np.load(os.path.join(cfg["geosnap_samples"], "pixels.npz")))
-    keep = nvf.unclipped(g, pix["xy"])
+    keep = nvf.unclipped(g, pix["xy"]) & nvt.outside(cfg, pix["xy"])
     xy, high = pix["xy"][keep], nvt.geosnap_runs(cfg, pix, keep, ("nod", "dark"))
     sx = xy[:, 1] < g["split_y"]
     ideal = lambda r: nvf.model_noise(r["level"], r["quad"], g)
-    low_ok = keep.copy()
-    for x, y in cfg["lowgain_stars"]:
-        low_ok &= np.hypot(pix["xy"][:, 0] - x, pix["xy"][:, 1] - y) > g["star_r"]
+    calib = dict(np.load(cfg["lowgain_calib"])) if cfg.get("lowgain_calib") and os.path.exists(cfg["lowgain_calib"]) else None
+
+    def low_ideal(r: Dict) -> float:
+        """Ideal noise of one low-gain frame of run ``r``, ADU: from the calibration, else from neighboring images."""
+        if calib is None:
+            return nvt.neighbor_noise(r)
+        model = {k: {str(q): float(v) for q, v in zip((1, 2, 5, 6), calib[k])} for k in ("gain", "read_noise")}
+        level = r["v"].mean(0, dtype=np.float64) - calib["zero"][r["xy"][:, 1], r["xy"][:, 0]]
+        ok = np.isfinite(level)
+        return nvf.model_noise(level[ok], r["quad"][ok], model)
+
     sets = [("high_nod", r, xy[sx] if r["v"].shape[1] == sx.sum() else xy[~sx], ideal(r), 0.012) for r in high["nod"] if len(r["v"]) * r["dt"] >= 39]
     sky = ideal(high["nod"][0])
     sets += [("high_dark", r, xy, sky, 0.012) for r in high["dark"]]
-    sets += [("low_200", r, pix["xy"][low_ok], nvt.neighbor_noise(r), r["frame_s"]) for r in nvt.read_lowgain(cfg, out, "low_200", 1)]
+    sets += [("low_200", r, r["xy"], low_ideal(r), r["frame_s"]) for r in nvt.read_lowgain(cfg, out, "low_200", 1)]
     table = []
     for size in (64, 128):
         for seconds in (19.8, 60.0, 120.0):

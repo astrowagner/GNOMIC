@@ -28,9 +28,9 @@ Method
   value, so the AQUARIUS ratios are lower limits.
 - **Region mask:** the warm patch, the edges of the field stops and the edge of the field are left out of every GeoSnap curve,
   and every GeoSnap curve is measured one aperture at a time. Pairs of blocks are counted per aperture.
-- **Low gain:** the pixels are those of the high-gain curves, less the surroundings of the star's positions of that night.
-  The ideal is the measured noise of neighboring images (0.4 or 0.5 s apart), because the gain was not measured
-  independently and the darks are clipped. As for AQUARIUS, the ratios are lower limits.
+- **Low gain:** the pixels are those of the high-gain curves, less the surroundings of the star's positions of that night. The
+  ideal is the photon and read noise from gains, read noise and zero levels measured on sky (``lowgain_calib.py``), as in high
+  gain. Without that file it is the measured noise of neighboring images, a lower limit for the ratios, as for AQUARIUS.
 - **Chopping:** NOMIC changed its chop position with every frame, also in the sky blocks, and no card says so. So
   neighboring frames are never compared, and every AQUARIUS block holds an even number of frames, in which the two
   positions balance. The curves are the noise without chop subtraction.
@@ -97,11 +97,12 @@ CONFIG: Dict = {
     "mask_drawn": 10,
     "lowgain_data": nvf.ROOT + "/data/UT20261227/raw/GNOMIC_UT20261227_{:05d}.fits",
     "lowgain_stars": [[764, 577], [740, 577], [1308, 609], [764, 1121], [740, 1121], [1308, 1153], [588, 673], [588, 1105]],
-    "lowgain_trim_s": 2.0,
+    "lowgain_trim_s": 4.0,
     "lowgain": {
-        "low_200": {"label": "GeoSnap Low Gain, One Nod (Merak, 200 ms)",
-                    "files": [[328, 526], [537, 591], [602, 636], [647, 682], [692, 727], [737, 771], [781, 820]]},
-        "low_100": {"label": "GeoSnap Low Gain, One Nod (Merak, 100 ms)", "files": [[106, 148], [154, 259], [266, 322]]},
+        "low_200": {"label": "GeoSnap Low Gain, 200 ms (Merak)",
+                    "files": [[328, 526], [537, 591], [602, 636], [647, 682], [692, 727], [737, 771], [781, 820], [833, 885], [895, 931], [941, 976],
+                              [1002, 1043], [1053, 1088], [1098, 1134], [1144, 1178], [1188, 1224], [1234, 1269], [1278, 1313], [1323, 1359], [1368, 1404],
+                              [1415, 1449], [1458, 1494], [1504, 1538], [1550, 1584], [1596, 1629], [1640, 1674], [1685, 1729], [2745, 2775]]},
     },
     "aq_dark_adu": 3500.0,
     "aq_sat_adu": 28000.0,
