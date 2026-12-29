@@ -733,6 +733,7 @@ def time_curve(run: Dict, one: float, frame_s: float, times: Sequence[float]) ->
     run : dict
         ``v`` (shape (n, npix)), ``t`` (mid-times, s), ``frames`` (per image) and ``dt`` (time the frames of an image take, s).
         With ``tile`` (from ``tiles``), the median of each tile is taken out of every difference of blocks first (spatial filter);
+        ``flat``, where present, is a filter to use in its place (as ``tile_filter`` returns);
         then at most 40 pairs per start time are measured, spread over the run.
     one : float
         Photon and read noise of one frame, ADU, taken out of the frames read and put back for all frames.
@@ -758,7 +759,7 @@ def time_curve(run: Dict, one: float, frame_s: float, times: Sequence[float]) ->
     t0, t1 = t[0] - 0.5 * dt_i, t[-1] + 0.5 * dt_i
     fill = len(t) * dt_i / (t1 - t0)
     rows = []
-    flat = tile_filter(run["tile"]) if "tile" in run else None
+    flat = run["flat"] if "flat" in run else tile_filter(run["tile"]) if "tile" in run else None
     cs = np.vstack([np.zeros((1, v.shape[1])), np.cumsum(v - v.mean(0, dtype=np.float64), axis=0, dtype=np.float64)])
     for T in times:
         if t1 - t0 < 2 * T * (1 - 1e-6) or T < 0.999 * dt_i:
