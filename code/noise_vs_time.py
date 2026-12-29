@@ -1579,7 +1579,7 @@ def end_at(seconds: np.ndarray, frames: np.ndarray, ratio: np.ndarray, end_s: fl
 
 
 def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, simple: bool = False,
-               filtered: Optional[Dict] = None) -> None:
+               filtered: Optional[Dict] = None, by_time: bool = False) -> None:
     """Draw noise in DN against frames averaged above noise over ideal against time averaged.
 
     Parameters
@@ -1601,6 +1601,11 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, sim
         (``combined_high``) and its longest run in low gain (Merak). Every
         curve then ends at ``SIMPLE_TO_S``, where its ratio is printed (not for the ideal and the sqrt(N) scaling), and the
         ratio axis is logarithmic instead of linear.
+
+    by_time : bool, default False
+        For the simplified figure, a test: whether the upper panel is against time averaged too, drawn as
+        ``noise_two_panels_simple_time.png``. Every curve is then its ratio times the ideal noise of high gain at the same time, so
+        that all share one ideal line; detectors with longer frames start at longer times.
 
     Notes
     -----
@@ -1658,12 +1663,18 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, sim
         k[-1] = True
         return t[k], f[k], v[k]
 
+    by_time = simple and by_time
+
+    def upper(t, f, v):
+        """Upper-panel coordinates of times ``t`` (s), frames ``f`` and ratios ``v``: time or frames, and noise in high-gain DN."""
+        return (t, v * ref * np.sqrt(0.012 / t)) if by_time else (f, v * ref / np.sqrt(f))
+
     n = np.array([1.0, SIMPLE_TO_S / 0.012 if simple else 3e4])
     whole = (0.001, SIMPLE_TO_S if simple else 1e4)       # extent of the lines of constant ratio, s
-    a.plot(n, ref / np.sqrt(n), color=ideal, lw=1.6, label="Poisson + Read Noise (Ideal)", zorder=4)
+    a.plot(*upper(n * 0.012, n, 1.0), color=ideal, lw=1.6, label="Poisson + Read Noise (Ideal)", zorder=4)
     b.plot(whole, (1, 1), color=ideal, lw=1.6, zorder=2)
     one = curves["geo_single"]["main"][0]["ratio"] * ref
-    a.plot(n, one / np.sqrt(n), color="#9B30C8", lw=1.1, ls=(0, (4, 3)), label="sqrt(N) Scaling of One Frame", zorder=5)
+    a.plot(*upper(n * 0.012, n, one / ref), color="#9B30C8", lw=1.1, ls=(0, (4, 3)), label="sqrt(N) Scaling of One Frame", zorder=5)
     b.plot(whole, (one / ref,) * 2, color="#9B30C8", lw=1.1, ls=(0, (4, 3)), zorder=3)
     high = 1.0
     for k, (label, look) in looks.items():
@@ -1676,7 +1687,7 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, sim
                 t, f, v = ended(r)
                 ends.append((k, "total", t[-1], v[-1], look["color"]))
             thin = {} if part == "main" or simple else {"lw": 1.0, "zorder": look["zorder"] - 0.5}
-            both = ((b, t, v, label if part == "main" or simple else None), (a, f, v * ref / np.sqrt(f), None))
+            both = ((b, t, v, label if part == "main" or simple else None), (a, *upper(t, f, v), None))
             for ax, u, w, name in both:
                 cut = np.flatnonzero(t[1:] > 3 * t[:-1]) + 1
                 ax.plot(np.insert(u, cut, np.nan), np.insert(w, cut, np.nan), label=name, **{**look, **thin})
@@ -1688,7 +1699,7 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, sim
             ends.append((k, "filtered", t[-1], v[-1], look["color"]))
             dash = {**look, "ls": (0, (4, 1.6)), "lw": 1.6}
             b.plot(t, v, **dash)
-            a.plot(f, v * ref / np.sqrt(f), **dash)
+            a.plot(*upper(t, f, v), **dash)
     if simple and filtered:
         b.plot([], [], color="black", ls=(0, (4, 1.6)), lw=1.6, label="Dashed: Spatially Filtered")
     if not simple:
@@ -1707,7 +1718,7 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, sim
             if simple:
                 t, f, v = end_at(t, f, v, SIMPLE_TO_S)
                 ends.append(("mirac", "total", t[-1], v[-1], "#A8501A"))      # darker than its line, to be readable
-            a.plot(f, v * ref / np.sqrt(f), label=label, zorder=4, **look)
+            a.plot(*upper(t, f, v), label=label, zorder=4, **look)
             b.plot(t, v, zorder=4, **look)
             high = max(high, float(v.max())) if simple else high
     a.set(title="Total Noise Against Frames", xscale="log", yscale="log", xlim=(0.7, 4.5e4), ylim=(0.13, ref * 1.8),
@@ -1716,6 +1727,9 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, sim
     if curves.get("low_200"):
         marks.append((180 / 0.2, "3 min, Low Gain"))
     dashed = (0, (5, 3)) if simple else "-"
+    if by_time:
+        a.set(title="Total Noise Against Time", xlim=(0.008, 700), xlabel="Time Averaged [s]", ylabel="Total Noise [High-Gain DN]")
+        marks = [(180, "3 min")]
     for x, text in marks:
         a.axvline(x, color="red", lw=1.5, ls=dashed, zorder=2)
         a.text(x * 0.88, ref * 1.55, text, color="#C00000", rotation=90, ha="right", va="top", fontsize=7)
@@ -1736,7 +1750,10 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, sim
     b.minorticks_on()
     b.set_xticks([0.01, 0.1, 1, 10, 100], ["0.01", "0.1", "1", "10", "100"])
     a.set_yticks([1, 10], ["1", "10"])
-    a.set_xticks([1, 10, 100, 1000, 10000], ["1", "10", "100", "1k", "10k"])
+    if by_time:
+        a.set_xticks([0.01, 0.1, 1, 10, 100], ["0.01", "0.1", "1", "10", "100"])
+    else:
+        a.set_xticks([1, 10, 100, 1000, 10000], ["1", "10", "100", "1k", "10k"])
     for ax, letter in ((a, "a"), (b, "b")):
         ax.tick_params(which="both", top=True, right=True)
         for sp in ax.spines.values():
@@ -1744,7 +1761,7 @@ def two_panels(out: str, samples: str, curves: Dict, mask_drawn: float = 10, sim
         ax.text(-0.075, 1.02, letter, transform=ax.transAxes, fontsize=11, fontweight="bold", va="bottom")
     h, t = [sum(q, []) for q in zip(*(ax.get_legend_handles_labels() for ax in (a, b)))]
     fig.legend(h, t, loc="outside lower center", ncols=3, fontsize=7)
-    fig.savefig(os.path.join(out, "noise_two_panels_simple.png" if simple else "noise_two_panels.png"), dpi=300)
+    fig.savefig(os.path.join(out, "noise_two_panels_simple_time.png" if by_time else "noise_two_panels_simple.png" if simple else "noise_two_panels.png"), dpi=300)
     plt.close(fig)
 
 
@@ -1810,6 +1827,7 @@ def main(argv: Sequence[str]) -> int:
                             kept.setdefault(r["kind"], []).append(r)
         dashed = {k: fixed_sets(r) for k, r in kept.items()}
         two_panels(out, cfg["geosnap_samples"], curves, simple=True, filtered=dashed)
+        two_panels(out, cfg["geosnap_samples"], curves, simple=True, filtered=dashed, by_time=True)
         if dashed:
             dashed["high_combined"] = {"main": combined_high(dashed), "long": []}
             write_rows(os.path.join(out, "noise_vs_time_filtered.csv"),
