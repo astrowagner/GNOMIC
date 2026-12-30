@@ -68,8 +68,9 @@ PSF_HALF_ARCSEC = 30 * NOMIC_PXSCALE       # reduce_nomic's 30 px box half size
 MAX_OFFSET_PX = 8.0              # reduce_nomic's 5 NOMIC px
 MIN_SPAN_DEG = 25.0
 #: Narrowest, starting and widest high-pass searched, arcsec: 15, 45 and 101 px. Narrower than half the FWHM the filter
-#: takes the companion with the noise. The S/N of injected companions peaks near 1 FWHM in the first annulus and at 1.7 to 3 FWHM in the next two
-#: (sweep_filter.py on Merak, UT 2026-12-25), which the end used before 2026-12-30, 42 px, left out.
+#: takes the companion with the noise. With fixed settings the S/N of injected companions (sweep_filter.py on Merak, UT
+#: 2026-12-25) peaks at 19-31 px in the first annulus and is flat near 45-81 px in the second to fourth, falling by 7 to 14%
+#: at 101 px; only the third rises again, by 18 +- 6% at 171 px. Annuli beyond 2.9 arcsec were not measured.
 FILTER_ARCSEC = (0.161, 0.483, 1.085)
 COMB_TYPES = ("nwadi", "mean", "median")                     # KLIP-TPE's combinations; the first is its default
 MEAN_SUBS = ("none", "spatial", "temporal", "both")          # klip_tpe.klip.MEAN_SUBS
