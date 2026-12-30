@@ -356,7 +356,7 @@ def fig_calibration(root: str, red: str, out: str) -> None:
         for x0, x1, y0, y1 in st_boxes:
             ax[2].add_patch(plt.Rectangle((x0, y0), x1 - x0 - 4, y1 - y0, fill=False, ec="white", lw=0.9, ls="--"))
     for a, letter in zip(ax, "abc"):
-        a.text(0.0, 1.03, letter, transform=a.transAxes, fontweight="bold", fontsize=10, ha="left")
+        a.set_title(f"$\\bf{{{letter}}}$  {a.get_title(loc='left') or a.get_title()}")
     ax[0].set_ylabel("Y (px)")
     fig.savefig(os.path.join(out, "fig_calibration.png"), dpi=300)
     plt.close(fig)
