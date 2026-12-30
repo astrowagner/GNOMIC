@@ -7,14 +7,16 @@ Usage
                              [--reduction NAME] [--star-quality CSV]
 
 ``ROOT`` holds ``Merak_UT20261225/`` (raw) and ``reduction/`` (``calib_UT20261225_local/`` and the reduction NAME, default
-``Merak_UT20261225_v3``). ``NAME`` is one of
-``calibration``, ``sequence``, ``psf``, ``strip``, ``contrast``, ``history``, ``noise`` (needs ``--star-quality``, star_quality.py's table) and ``tpe`` (drawn only when named; ``--tpe-run`` is the KLIP-TPE run), ``filter`` (when ``--filter-sweep`` gives sweep_filter.py's table). Reads only, apart from the output folder (default
+``Merak_UT20261225_v4``). ``NAME`` is one of
+``calibration``, ``unstable``, ``sequence``, ``psf``, ``strip``, ``contrast``, ``history``, ``noise`` (needs ``--star-quality``, star_quality.py's table) and ``tpe`` (drawn only when named; ``--tpe-run`` is the KLIP-TPE run), ``filter`` (when ``--filter-sweep`` gives sweep_filter.py's table). Reads only, apart from the output folder (default
 ``ROOT/reduction/NAME/figures/``), where files of the same names are replaced.
 
 Outputs
 -------
 fig_calibration.png
     Raw image, bad pixels and a background-subtracted coadd.
+fig_unstable.png
+    Scatter of the background between nods over the detector, and the areas left out.
 fig_sequence.png
     Star positions, residual noise and parallactic angle against time.
 fig_psf.png
@@ -22,7 +24,7 @@ fig_psf.png
 fig_strip.png
     Scatter of DX nod B's background in detector pixels, and its classical ADI image with and without the strip beside the field stop.
 fig_noise.png
-    The star's peak through a nod, and a binned frame destriped by columns and by rows.
+    The star's peak through a nod, and a binned frame destriped by columns, and by rows after a smooth surface per quadrant is subtracted.
 fig_history.png
     Classical ADI images of the successive reductions.
 fig_adi.png, fig_contrast.png
@@ -66,8 +68,8 @@ NAMES = {"SX_A": "SX Nod A", "SX_B": "SX Nod B", "DX_A": "DX Nod A", "DX_B": "DX
 COLORS = {"SX_A": "#440154", "SX_B": "#31688e", "DX_A": "#35b779", "DX_B": "#b5a00d", "ALL": "black"}
 DASHES = {"SX_A": "-", "SX_B": "--", "DX_A": "-.", "DX_B": ":", "ALL": "-"}
 FWHM = 27.0
-EDGE = 14
-"""int : pixels left out along every edge of the data before the frames are derotated, half a FWHM."""
+EDGE = 0
+"""int : pixels left out along every edge of the data before the frames are derotated; 14, half a FWHM, does not lower the noise."""
 
 
 def load(red: str, part: str) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, Tuple[float, float]]:
@@ -467,6 +469,34 @@ def fig_psf(red: str, out: str) -> Dict:
     return q
 
 
+def fig_unstable(red: str, out: str) -> Dict:
+    """Draw ``fig_unstable.png``: the map of the background's scatter between nods, with the areas left out outlined.
+
+    Parameters
+    ----------
+    red : str
+        Reduction folder with its ``work``.
+    out : str
+        Output folder.
+
+    Returns
+    -------
+    num : dict
+        ``masked_share``, the share of the lit field left out.
+    """
+    plt = style()
+    ratio_map, hot, lit = (np.load(os.path.join(red, "work", f + ".npy")) for f in ("unstable_ratio", "unstable", "lit_field"))
+    fig, ax = plt.subplots(figsize=(3.5, 3.1), layout="constrained")
+    im = ax.imshow(ratio_map, vmin=0.5, vmax=4, cmap="inferno", extent=(0, lit.shape[1], 0, lit.shape[0]))
+    ax.contour(hot & lit, levels=[0.5], colors="cyan", linewidths=0.6)
+    ys, xs = np.nonzero(lit.any(1))[0], np.nonzero(lit.any(0))[0]
+    ax.set(xlim=(xs[0] - 45, xs[-1] + 45), ylim=(ys[0] - 45, ys[-1] + 45), xlabel="X (px)", ylabel="Y (px)", xticks=(250, 750, 1250), yticks=(250, 500, 750, 1000, 1250))
+    fig.colorbar(im, ax=ax, location="bottom", shrink=0.9, aspect=30, pad=0.02, label="Scatter Between Nods (Median = 1)")
+    fig.savefig(os.path.join(out, "fig_unstable.png"), dpi=300)
+    plt.close(fig)
+    return {"masked_share": float(hot[lit].mean())}
+
+
 def fig_strip(red: str, out: str) -> None:
     """Draw ``fig_strip.png``; needs the products made before ``mask_boxes`` in ``prev_*/``."""
     plt = style()
@@ -514,7 +544,8 @@ def fig_strip(red: str, out: str) -> None:
 
 
 def fig_noise(red: str, table: str, out: str) -> Dict:
-    """Draw ``fig_noise.png``: the star's peak through a nod, and one binned background-subtracted frame destriped in two ways.
+    """Draw ``fig_noise.png``: the star's peak through a nod, and one binned background-subtracted frame destriped by
+    columns and by rows (``background.level_rows``).
 
     Parameters
     ----------
@@ -531,7 +562,7 @@ def fig_noise(red: str, table: str, out: str) -> Dict:
         Share of images with a peak under 0.95 of the closed loop's in the first 3 s and last 10 s of a nod and between, and the
         frame's scatter after smoothing to the PSF, ADU, by destriping.
     """
-    from gnomic_reduce.background import clipped_mean, destripe
+    from gnomic_reduce.background import clipped_mean, destripe, level_rows
     plt = style()
     with open(table, newline="") as fh:
         q = list(csv.DictReader(fh))
@@ -579,7 +610,7 @@ def fig_noise(red: str, table: str, out: str) -> Dict:
         a.grid(alpha=0.25, lw=0.5)
     a0.legend(markerscale=5, loc="lower right")
     for row, axes, title in ((0, "x", "Columns Destriped"), (1, "y", "Rows Destriped")):
-        z = destripe(im.copy(), star, quads, lit, axes, 100)
+        z = destripe(im.copy(), star, quads, lit, "x", 100) if axes == "x" else level_rows(im.copy(), star, quads, lit, settings(red))
         h = smooth(np.where(np.isfinite(z), box_high_pass(z), np.nan), 8.0)
         far = np.isfinite(h) & ~star
         num[f"scatter_{axes}_adu"] = float(1.4826 * np.median(np.abs(h[far] - np.median(h[far]))))
@@ -831,8 +862,8 @@ def main(argv: List[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("root")
     ap.add_argument("--out")
-    ap.add_argument("--only", nargs="+", choices=("calibration", "sequence", "psf", "strip", "contrast", "tpe", "filter", "noise", "history"))
-    ap.add_argument("--reduction", default="Merak_UT20261225_v3")
+    ap.add_argument("--only", nargs="+", choices=("calibration", "unstable", "sequence", "psf", "strip", "contrast", "tpe", "filter", "noise", "history"))
+    ap.add_argument("--reduction", default="Merak_UT20261225_v4")
     ap.add_argument("--star-quality")
     ap.add_argument("--tpe-run")
     ap.add_argument("--filter-sweep")
@@ -845,7 +876,8 @@ def main(argv: List[str]) -> int:
     if os.path.exists(path):
         with open(path) as fh:
             num = json.load(fh)
-    todo = {"calibration": lambda: fig_calibration(a.root, red, out), "sequence": lambda: fig_sequence(red, out), "psf": lambda: fig_psf(red, out),
+    todo = {"calibration": lambda: fig_calibration(a.root, red, out), "unstable": lambda: fig_unstable(red, out),
+            "sequence": lambda: fig_sequence(red, out), "psf": lambda: fig_psf(red, out),
             "contrast": lambda: contrast(red, out)}
     wide = os.path.join(a.root, "reduction", "Merak_UT20261225_wide")
     todo["strip"] = lambda: fig_strip(wide, out)
