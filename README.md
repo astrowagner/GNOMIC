@@ -32,6 +32,7 @@ Data assessment and reduction code for GNOMIC, the upgraded LBTI/NOMIC 10 µm ca
 | `code/noise_by_signal.py` | Slow noise of single pixels against their signal, frames and gain (sky, darks, low gain); `--plot` draws it. Test: `code/tests/check_noise_by_signal.py` |
 | `code/dark_drift.py` | Form of the slow drift of the darks: shared by rows, columns or the array, spectrum, steadiness, worst pixels. |
 | `code/run_merak_ut20261225.sh` | Runs the calibration, the reduction and the nodding check of Merak, UT 2026-12-25. |
+| `code/check_products.py` | Checks a finished reduction before KLIP-TPE (repeated coadds, PSF width, star centering) and measures its noise in rings with classical ADI, for `--use-contrast`. Test: `code/tests/check_check_products.py` |
 | `code/make_badpix_mask.py` | Master dark, noise map and bit-flag bad-pixel mask from a night's darks. |
 | `code/test_background_separation.py` | Tests how far away in time the background files should be. |
 | `code/check_angles.py` | Checks parallactic angles against LBT_PARA/LBT_PAE and against LBT_ALT/LBT_AZ, from headers. |
