@@ -166,7 +166,7 @@ python3 -m venv ~/venvs/gnomic-kliptpe
 
 - **Output:** `<reduction>/klip_tpe/run_<reduction's name>_<TAG>/` (`--tag`, default `adi`), such as `run_Procyon_UT20261219_adi`. The live window's title is this name. An existing run is never written over; `--resume` goes on with it after a stop.
 - **Test:** `--smoke` makes 6 evaluations of the first annulus in `smoke_<reduction's name>_<TAG>/`.
-- **Annuli:** `--ann-arcsec`; by default 0, 0.7, 1.5, 2.2, 2.9, 3.6 and 4.3 arcsec as far as the cut allows (0, 0.7, 1.5 and 1.9 for the standard 200 px cut). `--n-iter`, `--n-init` and `--use-contrast` take one value per annulus and repeat the last one.
+- **Annuli:** `--ann-arcsec`; by default 0, 0.7, 1.5, 2.2, 2.9, 3.6 and 4.3 arcsec as far as the cut and the widest filter allow (to 4.1 for a 440 px cut and 1.5 for the standard 200 px cut; `--filter-max 42` gives 1.9 there). `--n-iter`, `--n-init` and `--use-contrast` take one value per annulus and repeat the last one.
 - **Wide field:** a reduction with `radius` 440 reaches the last annulus. It reuses the coadds and stars of the standard run:
 
 ```
@@ -179,8 +179,17 @@ klip-tpe-gnomic /Volumes/RAID64TB/GNOMIC/reduction/Procyon_UT20261219_wide --wor
   Cuts keep only the lit field on the aperture's own side of the crossed field stops (`cut_field_margin`, `cut_other_star_r`), so coverage falls with radius; KLIP-TPE places injections and noise apertures only where at least 40% of the frames have data.
 - **Combination and mean subtraction:** each partition searches how its derotated frames are combined (`comb_type`: `nwadi`, noise-weighted; `mean`; `median`) and which means are subtracted before KLIP (`mean_sub`: `none`; `spatial`, each frame's; `temporal`, the references' mean frame; `both`). `--comb-type` and `--mean-sub` fix them, such as `--comb-type nwadi --mean-sub none`, the setting of runs before 2026-12-23. `--resume` keeps the space that a run started with.
 - **Plate scale:** `--pxscale`, default 0.01074 arcsec per px (NOMIC's, scaled by the pixel sizes), not measured on sky.
-- **High-pass filter:** `--filter-max PX` sets the widest one searched; the default is 42 px.
+- **High-pass filter:** searched from 15 to 101 px (0.55 to 3.7 FWHM); `--filter-min PX` and `--filter-max PX` set other ends. Half the widest filter must fit between the outermost annulus and the edge of the cut, so a wider one moves the default outer edge in. Runs before 2026-12-30 searched 0 to 42 or 63 px; the best width on Merak was 19 to 31 px in the first annulus and 45 to 81 px in the next three.
 - **Other KLIP-TPE options** go after `--`.
+
+### Changed Defaults Since 2026-12-30
+
+Found on Merak (UT 2026-12-25). `--set` restores the old values, in brackets.
+
+- **Open loop:** coadds with a star peak under 0.9 of its median within 5 min, or 3 px from the visit's position, are left out with one on each side (`loop_peak_min`; None). The loop opens about 10 s before a nod ends and closes about 3 s after the next begins. `star_quality.py` measures this.
+- **Destriping:** detector rows instead of columns, over each aperture's own lit field (`destripe_axes` "y"; "").
+- **Background:** the coadds before and after are averaged separately and interpolated in time (`bg_fit` "linear"; "median").
+- **Averages:** 4-sigma clipped means of the background coadds and of each bin (`bg_clip` 4, `prebin_type` "clip"; 0, "median").
 
 ### 5. Angle Check From Headers
 
@@ -193,6 +202,9 @@ This compares LBT_PARA and LBT_PAE with angles computed from DATE-OBS and DATE-E
 ### Tests
 
 ```
+python3 code/tests/check_open_loop.py                   # images taken with the loop open are left out
+python3 code/tests/check_refine.py                      # star positions measured again over the opposite nod
+python3 code/tests/check_destripe.py                    # row destriping, clipped means and the interpolated background
 python3 code/tests/test_pipeline_synthetic.py [WORK_DIR]
 python3 code/tests/check_find_stars.py                    # the star finder against hot pixels and the field stops
 python3 code/tests/check_masked_cuts.py                  # masked parts of a cut stay NaN
