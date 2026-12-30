@@ -254,6 +254,13 @@ def apertures(im: np.ndarray, r: float, cen: Tuple[float, float], angles: Sequen
     return np.array(v)
 
 
+def smooth(im: np.ndarray, sigma: float = 6.0) -> np.ndarray:
+    """Gaussian blur for display, ignoring pixels without data, which stay NaN."""
+    from scipy.ndimage import gaussian_filter
+    ok = np.isfinite(im)
+    return np.where(ok, gaussian_filter(np.where(ok, im, 0), sigma) / np.maximum(gaussian_filter(ok.astype(float), sigma), 0.05), np.nan)
+
+
 def ratio(s: np.ndarray, w: np.ndarray, n: int) -> np.ndarray:
     """Mean image from ``adi``'s sums, NaN with data in under 40% of n frames."""
     return np.where(w > 0.4 * n, s / np.maximum(w, 1), np.nan)
@@ -283,8 +290,9 @@ def fig_calibration(root: str, red: str, out: str) -> None:
     ax[2].set_title("Minus Opposite Nod")
     for x0, x1, y0, y1 in ((600, 1500, 640, 862), (0, 260, 596, 640)):
         ax[2].add_patch(plt.Rectangle((x0, y0), x1 - x0 - 4, y1 - y0, fill=False, ec="white", lw=0.9, ls="--"))
-    for k, a in enumerate(ax):
+    for a, letter in zip(ax, "abc"):
         a.set(xlabel="X (px)", xticks=(0, 500, 1000, 1500), yticks=(0, 500, 1000, 1500))
+        a.text(-0.12, 1.06, letter, transform=a.transAxes, fontweight="bold", fontsize=10, ha="right")
     ax[0].set_ylabel("Y (px)")
     fig.savefig(os.path.join(out, "fig_calibration.png"), dpi=300)
     plt.close(fig)
@@ -303,7 +311,7 @@ def fig_sequence(red: str, out: str) -> Dict:
     fw = np.array([[s[k][4] if len(s) > k and len(s[k]) > 4 else np.nan for k in (0, 1)] for s in st])
     res = np.array([json.loads(r["resid_sigma"].replace("NaN", "null")) for r in rows], dtype=float)
     pa = np.rad2deg(np.unwrap(np.deg2rad([float(r["angle"]) for r in rows])))
-    fig, ax = plt.subplots(4, 1, figsize=(7.2, 5.6), sharex=True, layout="constrained")
+    fig, ax = plt.subplots(4, 1, figsize=(7.2, 6.4), sharex=True, layout="constrained")
     for k, (side, c) in enumerate((("SX", COLORS["SX_B"]), ("DX", COLORS["DX_A"]))):
         ok = why[:, k] == "ok"
         ax[k].plot(t[ok], x[ok, k], ".", ms=1.5, color=c)
@@ -312,14 +320,13 @@ def fig_sequence(red: str, out: str) -> Dict:
         ax[k].set(ylabel=f"{side} Star X (px)", ylim=(330, 1190), yticks=(400, 600, 800, 1000))
         ax[2].plot(t[ok], res[ok, k], "." if k == 0 else "x", ms=1.6, mew=0.5, color=c, label=side)
     ax[0].legend(loc="center right")
-    ax[2].set(ylabel="Residual Noise (ADU)", ylim=(1.8, 6.2))
+    ax[2].set(ylabel="Noise (ADU)", ylim=(1.8, 6.4))
     ax[2].legend(loc="upper left", markerscale=5, ncols=2)
     ax[3].plot(t, pa + 360, color="black", lw=1.2)
-    ax[3].set(ylabel="Parallactic Angle (deg)", xlabel="Time from 11:55 UT (min)", xlim=(t.min() - 1, t.max() + 1))
+    ax[3].set(ylabel="Par. Angle (deg)", xlabel="Time from 11:55 UT (min)", xlim=(t.min() - 1, t.max() + 1))
     for a, letter in zip(ax, "abcd"):
-        a.text(0.006, 0.93, f"({letter})", transform=a.transAxes, va="top", fontweight="bold")
+        a.text(-0.085, 1.0, letter, transform=a.transAxes, va="top", fontweight="bold", fontsize=10)
         a.grid(alpha=0.25, lw=0.5)
-    ax[2].texts[0].set_position((0.12, 0.93))
     fig.savefig(os.path.join(out, "fig_sequence.png"), dpi=300)
     plt.close(fig)
     q = {"rotation_deg": float(np.ptp(pa)), "minutes": float(np.ptp(t)), "coadds": len(rows)}
@@ -422,7 +429,7 @@ def fig_strip(red: str, out: str) -> None:
     ax[0].set_aspect("equal")
     e = 440 * PX
     for a, z, title in zip(ax[1:], ims, ("ADI, Strip Kept", "ADI, Strip Masked")):
-        im = a.imshow(1e3 * z, vmin=-0.4, vmax=0.4, cmap="inferno", extent=(-e, e, -e, e))
+        im = a.imshow(1e3 * smooth(z), vmin=-0.5, vmax=0.5, cmap="inferno", extent=(-e, e, -e, e))
         a.set(title=title, xlabel="ΔRA (Arcsec)", xlim=(4.6, -4.6)[::-1], xticks=(-4, -2, 0, 2, 4), yticks=(-4, -2, 0, 2, 4))
         a.set_xticklabels(["4", "2", "0", "−2", "−4"])
     ax[1].set_ylabel("ΔDec (Arcsec)")
@@ -488,7 +495,7 @@ def contrast(red: str, out: str) -> Dict:
     e = 440 * PX
     fig, ax = plt.subplots(1, 5, figsize=(7.2, 1.95), layout="constrained", sharey=True)
     for a, (p, im) in zip(ax, ims.items()):
-        h = a.imshow(1e3 * im, vmin=-0.4, vmax=0.4, cmap="inferno", extent=(-e, e, -e, e))
+        h = a.imshow(1e3 * smooth(im), vmin=-0.4, vmax=0.4, cmap="inferno", extent=(-e, e, -e, e))
         a.set(title=NAMES[p], xticks=(-4, 0, 4), yticks=(-4, -2, 0, 2, 4))
         a.set_xticklabels(["4", "0", "−4"])
     ax[2].set_xlabel("ΔRA (Arcsec)")
