@@ -9,7 +9,7 @@
 #   check    count the files and list the settings; writes nothing (default)
 #   calib    master dark and bad-pixel mask (ROOT/reduction/calib_UT20261225_local/)
 #   reduce   reduce-gnomic Merak_UT20261225 (ROOT/reduction/Merak_UT20261225/); continues a run that stopped
-#   wide     the same coadds, stars and angles with 440 px cuts for KLIP-TPE (ROOT/reduction/Merak_UT20261225_wide/);
+#   wide     the same coadds, stars and angles with 440 px cuts for KLIP-TPE (ROOT/reduction/Merak_UT20261225_v4/);
 #            continues a run that stopped
 #   tpe      klip-tpe-gnomic on the finished wide reduction (from ~/venvs/gnomic-kliptpe); continues a run that stopped
 #   WORKERS  worker processes, default 8
@@ -29,7 +29,7 @@ case "${WHAT}" in check|calib|reduce|wide|tpe) ;; *) usage ;; esac
 CODE="$(cd "$(dirname "$0")" && pwd)"
 RED="${ROOT:?}/reduction"
 CAL="${RED:?}/calib_UT20261225_local"
-WIDE="${RED:?}/Merak_UT20261225_wide"
+WIDE="${RED:?}/Merak_UT20261225_v4"
 
 # Print a set's folder relative to ROOT: its raw/ subfolder where there is one.
 folder_of() {
@@ -86,7 +86,7 @@ if [[ "${WHAT}" == reduce ]]; then
 fi
 if [[ "${WHAT}" == wide ]]; then
   [[ -f "${RED:?}/Merak_UT20261225/summary.json" ]] || { echo "finish the reduction first: $0 ROOT reduce" >&2; exit 1; }
-  ARGS+=(--set out_suffix=_wide --set radius=440 --set unstable_ratio=2.5 --set prebin=33)
+  ARGS+=(--set out_suffix=_v4 --set radius=440 --set unstable_ratio=2.5 --set prebin=33)
   if [[ -f "${WIDE:?}/summary.json" ]]; then
     echo "wide reduction done already"
   elif [[ -d "${WIDE:?}" ]]; then
@@ -98,8 +98,8 @@ fi
 if [[ "${WHAT}" == tpe ]]; then
   [[ -f "${WIDE:?}/summary.json" ]] || { echo "finish the wide reduction first: $0 ROOT wide" >&2; exit 1; }
   MORE=()
-  if [[ -d "${WIDE:?}/klip_tpe/run_Merak_UT20261225_wide_comb" ]]; then MORE=(--resume); fi
+  if [[ -d "${WIDE:?}/klip_tpe/run_Merak_UT20261225_v4_comb" ]]; then MORE=(--resume); fi
   "${HOME:?}/venvs/gnomic-kliptpe/bin/klip-tpe-gnomic" "${WIDE:?}" --tag comb --workers "${WORKERS}" \
-    --n-iter 5000 2500 --n-init 250 --use-contrast 1.2e-3 4e-4 4e-4 4e-4 4e-4 5e-4 ${MORE[@]+"${MORE[@]}"}
+    --n-iter 5000 2500 --n-init 250 --use-contrast 2.5e-3 3.9e-4 2.6e-4 3.9e-4 4.7e-4 4.9e-4 ${MORE[@]+"${MORE[@]}"}
 fi
 echo "done: ${WHAT}"
