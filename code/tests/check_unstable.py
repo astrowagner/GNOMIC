@@ -43,6 +43,17 @@ def main() -> None:
         assert hot[100, 300] and hot[95:106, 295:306].all()
         away = np.hypot(xx - 300, yy - 100) > 50
         assert hot[away].mean() < 0.002, hot[away].mean()
+        # row stripes, a drifting slope and a step between two quadrants are leveled as in the coadds, not mapped as unstable
+        sub = os.path.join(tmp, "striped")
+        os.mkdir(sub)
+        quads = np.where(xx < 380, 0, 1)
+        np.save(os.path.join(sub, "quads.npy"), quads)
+        for i in range(n):
+            mm[i] += rng.normal(0, 3, (ny, 2))[yy, quads] + rng.normal(0, 0.05) * (xx - 300) + rng.normal(0, 10) * quads
+        mm.flush()
+        st.update(destripe_axes="y", destripe_min_px=50)      # few pixels are left beside the star in this small frame
+        striped = np.load(build(path, (n, ny, nx), t, stars, why, bad, None, st, sub, log=lambda s: print(" ", s)))
+        assert striped[97:104, 297:304].all() and striped[away].mean() < 0.002, striped[away].mean()
         cube = np.ones((2, 200, 200), np.float32)
         mask_cuts(cube, [(350, 100), (250, 30)], [(450.0, 200.0), (350.0, 130.0)], hot, 20.0)
         assert np.array_equal(np.isnan(cube[1]), hot[30:230, 250:450]) and np.array_equal(np.isnan(cube[0]), hot[100:300, 350:550])

@@ -711,6 +711,38 @@ def match_quadrants(img: np.ndarray, exclude: np.ndarray, quads: np.ndarray, use
     return img
 
 
+def level_rows(img: np.ndarray, exclude: np.ndarray, quads: np.ndarray, use: np.ndarray, st: Dict) -> np.ndarray:
+    """Take row stripes, slopes and quadrant steps out of one aperture's part of a background-subtracted image.
+
+    Runs ``flatten_quadrants``, ``destripe`` and ``match_quadrants``.
+
+    Parameters
+    ----------
+    img : ndarray, shape (ny, nx)
+        Background-subtracted coadd or difference of coadds, NaN at bad pixels. Changed in place.
+    exclude : ndarray of bool, shape (ny, nx)
+        Star images.
+    quads : ndarray of int, shape (ny, nx)
+        Readout quadrant of each pixel.
+    use : ndarray of bool, shape (ny, nx)
+        The aperture's own lit field.
+    st : dict
+        Settings ``destripe_axes``, ``destripe_min_px`` and ``flatten_degree``.
+
+    Returns
+    -------
+    img : ndarray
+        The same array. Only the pixels in ``use`` are meant to be used.
+    """
+    axes = st["destripe_axes"]
+    if int(st.get("flatten_degree") or 0) > 0:
+        flatten_quadrants(img, exclude, quads, use, int(st["flatten_degree"]))
+    destripe(img, exclude, quads, use, axes, int(st["destripe_min_px"]))
+    if "y" in axes:
+        match_quadrants(img, exclude, quads, use)
+    return img
+
+
 def cut(img: np.ndarray, x: float, y: float, r: int) -> Tuple[np.ndarray, int, int]:
     """Cut a 2r x 2r square around a position, NaN outside the image.
 
@@ -922,11 +954,7 @@ def subtract_one(i: int, js: Sequence[int], stars: Sequence[List], st: Dict, sta
             if lit is not None:
                 use = use & lit
             wide = disk_mask(shape, centers + others, max(rad, float(st["destripe_star_r"])))
-            if int(st.get("flatten_degree") or 0) > 0:
-                flatten_quadrants(sub, wide, quads, use, int(st["flatten_degree"]))
-            destripe(sub, wide, quads, use, axes, int(st["destripe_min_px"]))
-            if "y" in axes:
-                match_quadrants(sub, wide, quads, use)
+            level_rows(sub, wide, quads, use, st)
         else:
             destripe(sub, excl, quads)
     v = sub[~excl]
