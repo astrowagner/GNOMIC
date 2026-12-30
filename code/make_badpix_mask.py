@@ -220,7 +220,9 @@ def figure(path: str, dark, noise, bits, rows, tag: str) -> None:
     import matplotlib.colors as mcolors
     if os.path.exists(path):
         raise FileExistsError(path)
-    fig, axs = plt.subplots(2, 2, figsize=(7.2, 6.6), constrained_layout=True)
+    fig, axs = plt.subplots(2, 2, figsize=(7.2, 6.0), constrained_layout=True)
+    seen = np.isfinite(noise) & (noise > 0)                  # a subframe fills part of the detector only
+    ys, xs = (np.nonzero(seen.any(axis=a))[0] for a in (1, 0))
     for ax, img, title, lab in ((axs[0, 0], dark, f"Master Dark, {tag}", "Counts (ADU)"),
                                 (axs[0, 1], noise, f"Temporal Noise, {tag}", "Noise (ADU)")):
         vmin, vmax = robust_limits(img, 1, 99)
@@ -239,6 +241,8 @@ def figure(path: str, dark, noise, bits, rows, tag: str) -> None:
     for ax in (axs[0, 0], axs[0, 1], axs[1, 0]):
         ax.set_xlabel("Detector X (px)")
         ax.set_ylabel("Detector Y (px)")
+        if len(xs):
+            ax.set(xlim=(xs[0], xs[-1] + 1), ylim=(ys[0], ys[-1] + 1))
     ax = axs[1, 1]
     flags = [r for r in rows if r["flag"] != "ANY"]
     x = np.arange(len(flags))

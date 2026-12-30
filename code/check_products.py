@@ -225,7 +225,7 @@ def draw(path: str, panels: Sequence[Tuple[str, np.ndarray, np.ndarray]], pxscal
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    f, ax = plt.subplots(2, len(panels), figsize=(3.9 * len(panels), 7.4), layout="constrained", squeeze=False)
+    f, ax = plt.subplots(2, len(panels), figsize=(3.2 * len(panels) + 0.4, 6.2), layout="constrained", squeeze=False, sharex=True, sharey=True)
     for k, (label, psf, im) in enumerate(panels):
         e = im.shape[0] / 2 * pxscale
         lim = 5 * np.nanmedian(np.abs(im))
@@ -235,7 +235,7 @@ def draw(path: str, panels: Sequence[Tuple[str, np.ndarray, np.ndarray]], pxscal
                 a.axis("off")
                 continue
             a.imshow(d, origin="lower", cmap="inferno", extent=(-e, e, -e, e), **kw)
-            a.set(title=f"{label.replace('_', ' Nod ')}: {title}", xlabel="ΔX (Arcsec)", ylabel="ΔY (Arcsec)")
+            a.set(title=f"{label.replace('_', ' Nod ')}: {title}", xlabel="ΔX (Arcsec)" if d is im else "", ylabel="ΔY (Arcsec)" if k == 0 else "")
     f.savefig(path, dpi=100)
     plt.close(f)
 

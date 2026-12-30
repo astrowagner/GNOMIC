@@ -72,7 +72,7 @@ def check_figure(out: str, st: Dict, rows: Sequence[Dict], found: Sequence[List]
         im = ax.imshow(img, cmap="inferno", vmin=vmin, vmax=vmax)
         h, w = img.shape
         fig.colorbar(im, ax=ax, shrink=min(0.8, 0.8 * h / w), label="Counts (ADU)")
-        ax.set_title(f"Coadd {int(os.path.basename(subs[0])[10:15])} Minus Background")
+        ax.set_title(f"Coadd {int(os.path.basename(subs[0])[10:15])}, Subtracted")
         ax.set_xlabel("X (px)")
         ax.set_ylabel("Y (px)")
     for k, side in enumerate(st["sides"][:2]):
@@ -87,7 +87,7 @@ def check_figure(out: str, st: Dict, rows: Sequence[Dict], found: Sequence[List]
                            vmin=-4, vmax=0, extent=(-h, h, -h, h))
             fig.colorbar(im, ax=ax, shrink=0.8, label="Log10 (Peak = 1)")
             key = side if side in pstate else f"{side}_A"       # with split_nods, cube 1 is nod A
-            ax.set_title(f"Median PSF {key.upper()}, FWHM {pstate.get(key, {}).get('fwhm_px', float('nan')):.1f} px")
+            ax.set_title(f"{key.upper().replace('_', ' Nod ')}: FWHM {pstate.get(key, {}).get('fwhm_px', float('nan')):.1f} px")
             ax.set_xlabel("ΔX (px)")
             ax.set_ylabel("ΔY (px)")
         else:

@@ -4,10 +4,12 @@
 Usage
 -----
     python3 merak_figures.py ROOT [--out FOLDER] [--only NAME ...] [--tpe-run FOLDER] [--filter-sweep CSV]
+                             [--reduction NAME] [--star-quality CSV]
 
-``ROOT`` holds ``Merak_UT20261225/`` (raw) and ``reduction/`` (``calib_UT20261225_local/`` and ``Merak_UT20261225_wide/``). ``NAME`` is one of
-``calibration``, ``sequence``, ``psf``, ``strip``, ``contrast`` and ``tpe`` (drawn only when named; ``--tpe-run`` is the KLIP-TPE run), ``filter`` (when ``--filter-sweep`` gives sweep_filter.py's table). Reads only, apart from the output folder (default
-``ROOT/reduction/Merak_UT20261225_wide/figures/``), where files of the same names are replaced.
+``ROOT`` holds ``Merak_UT20261225/`` (raw) and ``reduction/`` (``calib_UT20261225_local/`` and the reduction NAME, default
+``Merak_UT20261225_v3``). ``NAME`` is one of
+``calibration``, ``sequence``, ``psf``, ``strip``, ``contrast``, ``history``, ``noise`` (needs ``--star-quality``, star_quality.py's table) and ``tpe`` (drawn only when named; ``--tpe-run`` is the KLIP-TPE run), ``filter`` (when ``--filter-sweep`` gives sweep_filter.py's table). Reads only, apart from the output folder (default
+``ROOT/reduction/NAME/figures/``), where files of the same names are replaced.
 
 Outputs
 -------
@@ -19,8 +21,12 @@ fig_psf.png
     Median PSF of the four partitions and their radial profiles beside an Airy pattern.
 fig_strip.png
     Scatter of DX nod B's background in detector pixels, and its classical ADI image with and without the strip beside the field stop.
+fig_noise.png
+    The star's peak through a nod, and a binned frame destriped by columns and by rows.
+fig_history.png
+    Classical ADI images of the successive reductions.
 fig_adi.png, fig_contrast.png
-    Classical ADI images, and 5 sigma contrast against separation.
+    Classical ADI images with an S/N map, and 5 sigma contrast against separation.
 fig_tpe.png
     Score of every evaluation of a KLIP-TPE run, its running best and the validated winners.
 fig_filter.png
@@ -60,6 +66,8 @@ NAMES = {"SX_A": "SX Nod A", "SX_B": "SX Nod B", "DX_A": "DX Nod A", "DX_B": "DX
 COLORS = {"SX_A": "#440154", "SX_B": "#31688e", "DX_A": "#35b779", "DX_B": "#b5a00d", "ALL": "black"}
 DASHES = {"SX_A": "-", "SX_B": "--", "DX_A": "-.", "DX_B": ":", "ALL": "-"}
 FWHM = 27.0
+EDGE = 14
+"""int : pixels left out along every edge of the data before the frames are derotated, half a FWHM."""
 
 
 def load(red: str, part: str) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, Tuple[float, float]]:
@@ -141,7 +149,16 @@ def box_high_pass(d: np.ndarray, width: int = 61) -> np.ndarray:
     return np.where(ok, d - a / np.maximum(w, 0.05), 0).astype(np.float32)
 
 
-def adi(cube: np.ndarray, angles: np.ndarray, cen: Tuple[float, float]) -> Tuple[np.ndarray, np.ndarray]:
+def inner(ok: np.ndarray, edge: int) -> np.ndarray:
+    """Leave out the pixels within ``edge`` px of one without data, True where data remain."""
+    import cv2
+    if edge <= 0:
+        return ok
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * edge + 1, 2 * edge + 1))
+    return cv2.erode(ok.astype(np.uint8), k, borderType=cv2.BORDER_CONSTANT, borderValue=0) > 0
+
+
+def adi(cube: np.ndarray, angles: np.ndarray, cen: Tuple[float, float], edge: int = EDGE) -> Tuple[np.ndarray, np.ndarray]:
     """Classical ADI: subtract the median frame, high-pass, derotate and sum.
 
     Parameters
@@ -152,6 +169,9 @@ def adi(cube: np.ndarray, angles: np.ndarray, cen: Tuple[float, float]) -> Tuple
         Parallactic angles, degrees.
     cen : tuple of float
         Star position (x, y), pixels.
+    edge : int, default ``EDGE``
+        Pixels closer than this to one without data are left out: there the high-pass has data on one side only, and
+        slopes in the background become bright or dark rims.
 
     Returns
     -------
@@ -164,8 +184,9 @@ def adi(cube: np.ndarray, angles: np.ndarray, cen: Tuple[float, float]) -> Tuple
     s, w = np.zeros(med.shape), np.zeros(med.shape)
     for f, a in zip(cube, angles):
         d = f - med
-        s += turn(box_high_pass(d), a, cen)
-        w += turn(np.isfinite(d), a, cen)
+        ok = inner(np.isfinite(d), edge)
+        s += turn(np.where(ok, box_high_pass(d), 0), a, cen)
+        w += turn(ok, a, cen)
     return s, w
 
 
@@ -265,9 +286,49 @@ def smooth(im: np.ndarray, sigma: float = 6.0) -> np.ndarray:
     return np.where(ok, gaussian_filter(np.where(ok, im, 0), sigma) / np.maximum(gaussian_filter(ok.astype(float), sigma), 0.05), np.nan)
 
 
+def snr_map(im: np.ndarray, cen: Tuple[float, float]) -> np.ndarray:
+    """S/N of a point source at every pixel.
+
+    Parameters
+    ----------
+    im : ndarray, shape (ny, nx)
+        Image, NaN where there is no data.
+    cen : tuple of float
+        Star position (x, y), pixels.
+
+    Returns
+    -------
+    snr : ndarray, shape (ny, nx)
+        Mean in an aperture of one FWHM less the median of its ring, over 1.4826 times the ring's median absolute deviation. Rings are one
+        FWHM wide. NaN within one FWHM of the star and with data in under 90% of the aperture. No small-sample correction.
+    """
+    import cv2
+    ok = np.isfinite(im).astype(np.float32)
+    g = np.arange(-14, 15)
+    k = (np.hypot(*np.meshgrid(g, g)) <= FWHM / 2).astype(np.float32)
+    w = cv2.filter2D(ok, -1, k, borderType=cv2.BORDER_CONSTANT)
+    v = cv2.filter2D(np.where(ok > 0, im, 0).astype(np.float32), -1, k, borderType=cv2.BORDER_CONSTANT) / np.maximum(w, 1)
+    v = np.where(w >= 0.9 * k.sum(), v, np.nan)
+    yy, xx = np.indices(im.shape)
+    r = np.hypot(xx - cen[0], yy - cen[1])
+    out = np.full(im.shape, np.nan)
+    for a in np.arange(FWHM, r.max(), 4.0):
+        ring, here = v[np.abs(r - a) <= FWHM / 2], np.abs(r - a) <= 2
+        ring = ring[np.isfinite(ring)]
+        if ring.size > 500:
+            out[here] = (v[here] - np.median(ring)) / (1.4826 * np.median(np.abs(ring - np.median(ring))))
+    return out
+
+
 def ratio(s: np.ndarray, w: np.ndarray, n: int) -> np.ndarray:
     """Mean image from ``adi``'s sums, NaN with data in under 40% of n frames."""
     return np.where(w > 0.4 * n, s / np.maximum(w, 1), np.nan)
+
+
+def settings(red: str) -> Dict:
+    """Settings of a reduction's last run."""
+    with open(sorted(glob.glob(os.path.join(red, "settings_*.json")))[-1]) as fh:
+        return json.load(fh)
 
 
 def fig_calibration(root: str, red: str, out: str) -> None:
@@ -277,26 +338,23 @@ def fig_calibration(root: str, red: str, out: str) -> None:
     lay = read_layout(glob.glob(os.path.join(root, "Merak_UT20261225", "raw", "GNOMIC_UT20261225_00700.fits*"))[0])
     raw = next(iter_frames(lay, 0, 1))[1]
     work = os.path.join(red, "work")
-    bad, sub = np.load(os.path.join(work, "bad_frame.npy")), np.load(os.path.join(work, "check_sub_03401.npy"))
-    with open(os.path.join(red, "summary.json")) as fh:
-        json.load(fh)
-    fig, ax = plt.subplots(1, 3, figsize=(7.2, 2.75), layout="constrained")
-    im = ax[0].imshow(raw / 1e3, vmin=0, vmax=14, cmap="inferno")
-    fig.colorbar(im, ax=ax[0], shrink=0.75, label="Counts (1000 ADU)")
-    ax[0].set_title("Raw 0.6 s Image")
+    bad, sub = np.load(os.path.join(work, "bad_frame.npy")), np.load(sorted(glob.glob(os.path.join(work, "check_sub_*.npy")))[-1])
+    fig, ax = plt.subplots(1, 3, figsize=(7.2, 3.05), layout="constrained", sharey=True)
+    lit = np.load(os.path.join(work, "lit_field.npy"))
+    ys, xs = np.nonzero(lit.any(1))[0], np.nonzero(lit.any(0))[0]
     b = bad.reshape(300, 5, 300, 5).mean((1, 3))
-    im = ax[1].imshow(100 * b, vmin=0, vmax=100, cmap="viridis", extent=(0, 1500, 0, 1500))
-    fig.colorbar(im, ax=ax[1], shrink=0.75, label="Bad Pixels (%)")
-    ax[1].set_title("Bad-Pixel Density")
     m = np.where(bad, np.nan, sub)
-    im = ax[2].imshow(m, vmin=-8, vmax=16, cmap="inferno")
-    fig.colorbar(im, ax=ax[2], shrink=0.75, label="Counts (ADU)")
-    ax[2].set_title("Minus Opposite Nod")
-    for x0, x1, y0, y1 in ((600, 1500, 640, 862), (0, 260, 596, 640)):
-        ax[2].add_patch(plt.Rectangle((x0, y0), x1 - x0 - 4, y1 - y0, fill=False, ec="white", lw=0.9, ls="--"))
+    for a, z, title, label, kw in ((ax[0], raw / 1e3, "Raw 0.6 s Image", "Counts (1000 ADU)", dict(vmin=0, vmax=14, cmap="inferno")),
+                                   (ax[1], 100 * b, "Bad-Pixel Density", "Bad Pixels (%)", dict(vmin=0, vmax=100, cmap="viridis", extent=(0, 1500, 0, 1500))),
+                                   (ax[2], m, "Coadd Minus Background", "Counts (ADU)", dict(vmin=-8, vmax=16, cmap="inferno"))):
+        im = a.imshow(z, **kw)
+        fig.colorbar(im, ax=a, location="bottom", shrink=0.9, aspect=30, label=label, pad=0.02)
+        a.set(title=title, xlabel="X (px)", xlim=(xs[0] - 45, xs[-1] + 45), ylim=(ys[0] - 45, ys[-1] + 45), xticks=(250, 750, 1250), yticks=(250, 500, 750, 1000, 1250))
+    if st_boxes := settings(red).get("mask_boxes"):
+        for x0, x1, y0, y1 in st_boxes:
+            ax[2].add_patch(plt.Rectangle((x0, y0), x1 - x0 - 4, y1 - y0, fill=False, ec="white", lw=0.9, ls="--"))
     for a, letter in zip(ax, "abc"):
-        a.set(xlabel="X (px)", xticks=(0, 500, 1000, 1500), yticks=(0, 500, 1000, 1500))
-        a.text(-0.12, 1.06, letter, transform=a.transAxes, fontweight="bold", fontsize=10, ha="right")
+        a.text(0.0, 1.03, letter, transform=a.transAxes, fontweight="bold", fontsize=10, ha="left")
     ax[0].set_ylabel("Y (px)")
     fig.savefig(os.path.join(out, "fig_calibration.png"), dpi=300)
     plt.close(fig)
@@ -315,21 +373,28 @@ def fig_sequence(red: str, out: str) -> Dict:
     fw = np.array([[s[k][4] if len(s) > k and len(s[k]) > 4 else np.nan for k in (0, 1)] for s in st])
     res = np.array([json.loads(r["resid_sigma"].replace("NaN", "null")) for r in rows], dtype=float)
     pa = np.rad2deg(np.unwrap(np.deg2rad([float(r["angle"]) for r in rows])))
-    fig, ax = plt.subplots(4, 1, figsize=(7.2, 6.4), sharex=True, layout="constrained")
-    for k, (side, c) in enumerate((("SX", COLORS["SX_B"]), ("DX", COLORS["DX_A"]))):
+    pk = np.array([[s[k][3] if len(s) > k and s[k][2] > 0 else np.nan for k in (0, 1)] for s in st], float)
+    fig, ax = plt.subplots(4, 1, figsize=(7.2, 5.0), sharex=True, layout="constrained", height_ratios=(0.8, 1.2, 0.9, 0.8))
+    for k, (side, c, mark) in enumerate((("SX", COLORS["SX_B"], "."), ("DX", COLORS["DX_A"], "."))):
         ok = why[:, k] == "ok"
-        ax[k].plot(t[ok], x[ok, k], ".", ms=1.5, color=c)
-        lost = ~ok
-        ax[k].plot(t[lost], np.full(lost.sum(), 1130), "|", ms=5, color="0.35", label="Left Out")
-        ax[k].set(ylabel=f"{side} Star X (px)", ylim=(330, 1190), yticks=(400, 600, 800, 1000))
-        ax[2].plot(t[ok], res[ok, k], "." if k == 0 else "x", ms=1.6, mew=0.5, color=c, label=side)
-    ax[0].legend(loc="center right")
+        ax[0].plot(t[ok], np.where(x[ok, k] > 700, 1, 0) + (0.18 if k else -0.18), mark, ms=2, color=c, label=side)
+        rel = np.full(len(t), np.nan)
+        for nod in (x[:, k] > 700, x[:, k] <= 700):
+            a, b = np.flatnonzero(nod & np.isfinite(pk[:, k])), np.flatnonzero(nod & ok)
+            rel[a] = [pk[i, k] / np.median(pk[b[np.abs(t[b] - t[i]) < 10], k]) if (np.abs(t[b] - t[i]) < 10).any() else np.nan for i in a]
+        lost = (why[:, k] == "loop") | (why[:, k] == "position")
+        ax[1].plot(t[lost], rel[lost], "x", ms=2, mew=0.4, color="0.6", zorder=1, label="Left Out" if k else None)
+        ax[1].plot(t[ok], rel[ok], ".", ms=1.5, color=c, zorder=2)
+        ax[2].plot(t[ok], res[ok, k], ".", ms=1.6, color=c)
+    ax[0].set(yticks=(0, 1), yticklabels=("A", "B"), ylabel="Nod", ylim=(-0.5, 1.5))
+    ax[0].legend(loc="center left", bbox_to_anchor=(0.0, 0.5), ncols=2, markerscale=4)
+    ax[1].set(ylabel="Star Peak", ylim=(0, 1.15), yticks=(0, 0.5, 1))
+    ax[1].legend(loc="lower left", markerscale=3)
     ax[2].set(ylabel="Noise (ADU)", ylim=(1.8, 6.4))
-    ax[2].legend(loc="upper left", markerscale=5, ncols=2)
     ax[3].plot(t, pa + 360, color="black", lw=1.2)
-    ax[3].set(ylabel="Par. Angle (deg)", xlabel="Time from 11:55 UT (min)", xlim=(t.min() - 1, t.max() + 1))
+    ax[3].set(ylabel="PA (deg)", xlabel="Time from 11:55 UT (min)", xlim=(t.min() - 1, t.max() + 1))
     for a, letter in zip(ax, "abcd"):
-        a.text(-0.085, 1.0, letter, transform=a.transAxes, va="top", fontweight="bold", fontsize=10)
+        a.text(-0.075, 1.0, letter, transform=a.transAxes, va="top", fontweight="bold", fontsize=10)
         a.grid(alpha=0.25, lw=0.5)
     fig.savefig(os.path.join(out, "fig_sequence.png"), dpi=300)
     plt.close(fig)
@@ -355,8 +420,9 @@ def airy(r_px: np.ndarray) -> np.ndarray:
 def fig_psf(red: str, out: str) -> Dict:
     """Draw ``fig_psf.png``, write ``psf_profiles.csv`` and return each partition's width."""
     plt = style()
-    fig = plt.figure(figsize=(7.2, 4.6), layout="constrained")
-    gs = fig.add_gridspec(2, 4, height_ratios=(1, 1.35))
+    fig = plt.figure(figsize=(7.2, 3.2), layout="constrained")
+    left, right = fig.subfigures(1, 2, width_ratios=(1.12, 1))
+    gs = left.add_gridspec(2, 2)
     r = np.arange(0, 150, 1.0)
     prof, q = {}, {}
     for k, p in enumerate(PARTS):
@@ -370,22 +436,27 @@ def fig_psf(red: str, out: str) -> Dict:
             prof[p] = np.array([np.nanmedian(z[(rr >= a - 0.5) & (rr < a + 0.5)]) if a else 1.0 for a in r])
         q[p] = {"fwhm_px": float(2 * np.interp(-0.5, -prof[p][:40], r[:40]))}
         c = int(round(cen[0]))
-        a = fig.add_subplot(gs[0, k])
+        a = left.add_subplot(gs[k // 2, k % 2])
         im = a.imshow(np.log10(np.clip(z[c - 110:c + 110, c - 110:c + 110], 1e-4, 1)), vmin=-4, vmax=0, cmap="inferno", extent=(-110 * PX, 110 * PX) * 2)
-        a.set(title=NAMES[p], xlabel="ΔX (Arcsec)", xticks=(-1, 0, 1), yticks=(-1, 0, 1))
-        if k == 0:
-            a.set_ylabel("ΔY (Arcsec)")
-        else:
+        a.set(xticks=(-1, 0, 1), yticks=(-1, 0, 1))
+        a.text(0.04, 0.95, NAMES[p], transform=a.transAxes, va="top", color="white", fontsize=8)
+        if k % 2:
             a.set_yticklabels([])
-    fig.colorbar(im, ax=fig.axes[:4], shrink=0.8, label="Log10 (Peak = 1)", pad=0.01)
-    a = fig.add_subplot(gs[1, :])
+        else:
+            a.set_ylabel("ΔY (Arcsec)")
+        if k < 2:
+            a.set_xticklabels([])
+        else:
+            a.set_xlabel("ΔX (Arcsec)")
+    left.colorbar(im, ax=left.axes, shrink=0.9, label="Log10 (Peak = 1)", pad=0.01)
+    a = right.add_subplot()
     for p in PARTS:
         a.semilogy(r * PX, np.where(prof[p] > 0, prof[p], np.nan), DASHES[p], color=COLORS[p], lw=1.4, label=NAMES[p])
     mod = airy(r)
     a.semilogy(r * PX, mod, color="0.55", lw=2.5, alpha=0.6, zorder=0, label="Airy Pattern, 8.25 m")
     a.set(xlabel="Separation (Arcsec)", ylabel="Relative Intensity", xlim=(0, 1.4), ylim=(1e-4, 1.5))
     a.grid(alpha=0.25, lw=0.5)
-    a.legend(ncols=2)
+    a.legend(fontsize=7)
     fig.savefig(os.path.join(out, "fig_psf.png"), dpi=300)
     plt.close(fig)
     q["airy_fwhm_px"] = float(2 * np.interp(-0.5, -mod[:40], r[:40]))
@@ -439,6 +510,129 @@ def fig_strip(red: str, out: str) -> None:
     ax[1].set_ylabel("ΔDec (Arcsec)")
     fig.colorbar(im, ax=ax[2], shrink=0.8, label="Contrast (10$^{-3}$)")
     fig.savefig(os.path.join(out, "fig_strip.png"), dpi=300)
+    plt.close(fig)
+
+
+def fig_noise(red: str, table: str, out: str) -> Dict:
+    """Draw ``fig_noise.png``: the star's peak through a nod, and one binned background-subtracted frame destriped in two ways.
+
+    Parameters
+    ----------
+    red : str
+        Reduction folder with its ``work``.
+    table : str
+        star_quality.py's table.
+    out : str
+        Output folder.
+
+    Returns
+    -------
+    num : dict
+        Share of images with a peak under 0.95 of the closed loop's in the first 3 s and last 10 s of a nod and between, and the
+        frame's scatter after smoothing to the PSF, ADU, by destriping.
+    """
+    from gnomic_reduce.background import clipped_mean, destripe
+    plt = style()
+    with open(table, newline="") as fh:
+        q = list(csv.DictReader(fh))
+    v = {k: np.array([float(r[k]) for r in q]) for k in ("since_s", "until_s", "peak", "t_s")}
+    part = np.array([r["side"] + "_" + r["nod"] for r in q])
+    rel, mid = np.full(len(q), np.nan), (v["since_s"] > 5) & (v["until_s"] > 15)
+    for p in PARTS:
+        a, b = np.flatnonzero(part == p), np.flatnonzero((part == p) & mid)
+        rel[a] = [v["peak"][i] / np.median(v["peak"][b][np.abs(v["t_s"][b] - v["t_s"][i]) < 600]) for i in a]
+    ends = (v["since_s"] < 3) | (v["until_s"] < 10)
+    # one bin of DX nod A and the opposite nods around it
+    work = os.path.join(red, "work")
+    with open(os.path.join(work, "state_stars.json")) as fh:
+        s = json.load(fh)
+    with open(os.path.join(red, "coadds.csv"), newline="") as fh:
+        csv.field_size_limit(1 << 30)
+        t = np.array([float(r["t_mid_s"]) for r in csv.DictReader(fh)])
+    ok = np.array([w[1] == "ok" for w in s["why"]])
+    xs = np.array([w[1][0] if len(w) > 1 else np.nan for w in s["stars"]])
+    here, there = np.flatnonzero(ok & (xs < 700)), np.flatnonzero(ok & (xs > 700))
+    first = here[np.argmin(np.abs(t[here] - 3000))]
+    idx = here[(here >= first) & (t[here] < t[first] + 45)][:33]
+    mm = np.memmap(os.path.join(work, "coadds.f32"), np.float32, "r", shape=(len(t), 1500, 1500))
+    box = (slice(840, 1290), slice(40, 1470))
+    mean = lambda ii: clipped_mean(np.stack([mm[(i,) + box] for i in ii]), 4.0)              # noqa: E731
+    t0 = t[idx].mean()
+    b0, b1 = there[(t[there] < t0) & (t[there] > t0 - 150)], there[(t[there] > t0) & (t[there] < t0 + 150)]
+    w1 = (t0 - t[b0].mean()) / (t[b1].mean() - t[b0].mean())
+    im = mean(idx) - (1 - w1) * mean(b0) - w1 * mean(b1)
+    bad, lit, quads = (np.load(os.path.join(work, f + ".npy"))[box] for f in ("bad_frame", "lit_field", "quads"))
+    im = np.where(bad | ~lit, np.nan, im).astype(np.float32)
+    yy, xx = np.indices(im.shape)
+    star = np.zeros(im.shape, bool)
+    for g in s["mains"][1]:
+        star |= np.hypot(xx + 40 - g[0], yy + 840 - g[1]) < 120
+    num = {"bad_share_ends": float((rel[ends] < 0.95).mean()), "bad_share_middle": float((rel[~ends] < 0.95).mean())}
+    fig = plt.figure(figsize=(7.2, 3.6), layout="constrained")
+    gs = fig.add_gridspec(2, 3, width_ratios=(0.9, 1.0, 1.0))
+    a0, a1 = fig.add_subplot(gs[0, 0]), fig.add_subplot(gs[1, 0])
+    for a, k, lab in ((a0, "since_s", "Time Since the Nod Began (s)"), (a1, "until_s", "Time Until the Nod Ends (s)")):
+        for side, c, dx in (("SX", COLORS["SX_B"], -0.12), ("DX", COLORS["DX_A"], 0.12)):
+            m = np.array([p.startswith(side) for p in part]) & (v[k] < 20) & (v["until_s" if k == "since_s" else "since_s"] > 12)
+            a.plot(v[k][m] + dx, rel[m], ".", ms=1.6, alpha=0.5, color=c, label=side)
+        a.set(xlabel=lab, ylabel="Star Peak", ylim=(0, 1.1), xlim=(-0.7, 20) if k == "since_s" else (20, -0.7))
+        a.grid(alpha=0.25, lw=0.5)
+    a0.legend(markerscale=5, loc="lower right")
+    for row, axes, title in ((0, "x", "Columns Destriped"), (1, "y", "Rows Destriped")):
+        z = destripe(im.copy(), star, quads, lit, axes, 100)
+        h = smooth(np.where(np.isfinite(z), box_high_pass(z), np.nan), 8.0)
+        far = np.isfinite(h) & ~star
+        num[f"scatter_{axes}_adu"] = float(1.4826 * np.median(np.abs(h[far] - np.median(h[far]))))
+        a = fig.add_subplot(gs[row, 1:])
+        i = a.imshow(h, vmin=-0.25, vmax=0.25, cmap="inferno", extent=(40, 1470, 840, 1290))
+        a.set(title=title, ylabel="Y (px)", yticks=(900, 1050, 1200))
+        if row:
+            a.set_xlabel("X (px)")
+        else:
+            a.set_xticklabels([])
+        fig.colorbar(i, ax=a, label="Counts (ADU)", shrink=0.9, pad=0.01)
+    for a, letter in zip((a0, a1, fig.axes[2], fig.axes[4]), "abcd"):
+        a.text(-0.02, 1.03, letter, transform=a.transAxes, fontweight="bold", fontsize=10, ha="right")
+    fig.savefig(os.path.join(out, "fig_noise.png"), dpi=300)
+    plt.close(fig)
+    return num
+
+
+def fig_history(folders: Sequence[Tuple[str, str]], out: str) -> None:
+    """Draw ``fig_history.png``: classical ADI images of several reductions, one per row.
+
+    Parameters
+    ----------
+    folders : sequence of (str, str)
+        Label and folder of each reduction.
+    out : str
+        Output folder.
+    """
+    plt = style()
+    fig, ax = plt.subplots(len(folders), 5, figsize=(7.2, 1.42 * len(folders) + 0.35), layout="constrained", sharex=True, sharey=True)
+    for row, (label, folder) in zip(ax, folders):
+        total, weight, n = 0, 0, 0
+        for k, p in enumerate(PARTS + ("ALL",)):
+            if p != "ALL":
+                cube, ang, psf, noise, cen = load(folder, p)
+                g = noise < 1.3
+                tt = template(psf, cen)
+                s, w = adi(cube[g], ang[g], cen, 0)
+                s = s / float(np.nanmean(apertures(tt, 0.001, cen, [0.0])))
+                total, weight, n = total + s, weight + w, n + int(g.sum())
+                z = ratio(s, w, int(g.sum()))
+            else:
+                z = ratio(total, weight, n)
+            e = z.shape[0] / 2 * PX
+            h = row[k].imshow(1e3 * smooth(z), vmin=-0.4, vmax=0.4, cmap="inferno", extent=(-e, e, -e, e))
+            row[k].set(xlim=(-4.5, 4.5), ylim=(-4.2, 4.2), xticks=(-3, 0, 3), yticks=(-3, 0, 3))
+            row[k].set_xticklabels(["3", "0", "−3"])
+        row[0].set_ylabel(label + "\nΔDec (Arcsec)", fontsize=8)
+    for k, p in enumerate(PARTS + ("ALL",)):
+        ax[0, k].set_title(NAMES[p])
+        ax[-1, k].set_xlabel("ΔRA (Arcsec)")
+    fig.colorbar(h, ax=ax, shrink=0.6, label="Contrast (10$^{-3}$)", pad=0.01)
+    fig.savefig(os.path.join(out, "fig_history.png"), dpi=300)
     plt.close(fig)
 
 
@@ -497,14 +691,24 @@ def contrast(red: str, out: str) -> Dict:
                 w.writerow([p, round(r * PX, 3), int(num[p][k]), sd[p][k], thr[p][k], v.min() if v.size else "", v.max() if v.size else "", five[p][k]])
     np.savez_compressed(os.path.join(out, "cadi_images.npz"), **ims)
     e = 440 * PX
-    fig, ax = plt.subplots(1, 5, figsize=(7.2, 1.95), layout="constrained", sharey=True)
-    for a, (p, im) in zip(ax, ims.items()):
-        h = a.imshow(1e3 * smooth(im), vmin=-0.4, vmax=0.4, cmap="inferno", extent=(-e, e, -e, e))
-        a.set(title=NAMES[p], xticks=(-4, 0, 4), yticks=(-4, -2, 0, 2, 4))
-        a.set_xticklabels(["4", "0", "−4"])
-    ax[2].set_xlabel("ΔRA (Arcsec)")
-    ax[0].set_ylabel("ΔDec (Arcsec)")
-    fig.colorbar(h, ax=ax, shrink=0.8, label="Contrast (10$^{-3}$)", pad=0.01)
+    fig, ax = plt.subplots(2, 3, figsize=(7.2, 4.95), layout="constrained", sharey=True, sharex=True)
+    lim = 0.3
+    for a, (p, im) in zip(ax.flat, ims.items()):
+        h = a.imshow(1e3 * smooth(im), vmin=-lim, vmax=lim, cmap="inferno", extent=(-e, e, -e, e))
+        a.set_title(NAMES[p])
+    sn = snr_map(ims["ALL"], cen)
+    h2 = ax[1, 2].imshow(sn, vmin=-5, vmax=5, cmap="viridis", extent=(-e, e, -e, e))
+    ax[1, 2].set_title("All Four, S/N")
+    for a in ax.flat:
+        a.plot(0, 0, "+", color="cyan", ms=5, mew=0.8)
+        a.set(xticks=(-4, -2, 0, 2, 4), yticks=(-4, -2, 0, 2, 4), xlim=(-4.5, 4.5), ylim=(-4.2, 4.2))
+        a.set_xticklabels(["4", "2", "0", "−2", "−4"])
+    for a in ax[1]:
+        a.set_xlabel("ΔRA (Arcsec)")
+    for a in ax[:, 0]:
+        a.set_ylabel("ΔDec (Arcsec)")
+    fig.colorbar(h, ax=ax[0, :], shrink=0.95, label="Contrast (10$^{-3}$)", pad=0.01)
+    fig.colorbar(h2, ax=ax[1, :], shrink=0.95, label="S/N", pad=0.01)
     fig.savefig(os.path.join(out, "fig_adi.png"), dpi=300)
     plt.close(fig)
     fig, ax = plt.subplots(figsize=(3.5, 3.1), layout="constrained")
@@ -627,11 +831,13 @@ def main(argv: List[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("root")
     ap.add_argument("--out")
-    ap.add_argument("--only", nargs="+", choices=("calibration", "sequence", "psf", "strip", "contrast", "tpe", "filter"))
+    ap.add_argument("--only", nargs="+", choices=("calibration", "sequence", "psf", "strip", "contrast", "tpe", "filter", "noise", "history"))
+    ap.add_argument("--reduction", default="Merak_UT20261225_v3")
+    ap.add_argument("--star-quality")
     ap.add_argument("--tpe-run")
     ap.add_argument("--filter-sweep")
     a = ap.parse_args(argv)
-    red = os.path.join(a.root, "reduction", "Merak_UT20261225_wide")
+    red = os.path.join(a.root, "reduction", a.reduction)
     out = a.out or os.path.join(red, "figures")
     os.makedirs(out, exist_ok=True)
     path = os.path.join(out, "numbers.json")
@@ -640,7 +846,14 @@ def main(argv: List[str]) -> int:
         with open(path) as fh:
             num = json.load(fh)
     todo = {"calibration": lambda: fig_calibration(a.root, red, out), "sequence": lambda: fig_sequence(red, out), "psf": lambda: fig_psf(red, out),
-            "strip": lambda: fig_strip(red, out), "contrast": lambda: contrast(red, out)}
+            "contrast": lambda: contrast(red, out)}
+    wide = os.path.join(a.root, "reduction", "Merak_UT20261225_wide")
+    todo["strip"] = lambda: fig_strip(wide, out)
+    todo["history"] = lambda: fig_history([("200 px Cuts", os.path.join(a.root, "reduction", "Merak_UT20261225")),
+                                           ("Wide Cuts", sorted(glob.glob(os.path.join(wide, "prev_*")))[-1]),
+                                           ("Strip Masked", wide), ("Final", red)], out)
+    if a.star_quality:
+        todo["noise"] = lambda: fig_noise(red, a.star_quality, out)
     if a.tpe_run:
         todo["tpe"] = lambda: fig_tpe(a.tpe_run, out)
     if a.filter_sweep:
