@@ -11,7 +11,8 @@ Bit   Name           Rule (my defaults; each threshold is a parameter)
 4     HIGH_DARK      no room for the sky: master dark plus ``headroom`` (1.5) times the local sky
                      signal (64 x 64 px block median of sky minus dark) reaches ``full_scale_adu``
                      (16382.5); where the sky is unknown (not read, or no sky files), master dark
-                     above ``high_dark_adu`` (8000), the cold test's rule
+                     above ``high_dark_adu`` (8000), the cold test's rule; and everywhere above
+                     ``stuck_adu``, when it is given
 8     HOT            dark rate above ``hot_rate`` (3e4 ADU/s), from two dark exposure times,
                      or saturated (``high_clip_adu``) in the longer dark only
 16    NOISY          temporal noise above the quadrant's median + ``nsig`` (5) robust sigma
@@ -132,7 +133,8 @@ def make_mask(dark: np.ndarray, noise: np.ndarray, early: Optional[np.ndarray] =
               hot_rate: float = 3e4, nsig: float = 5.0, low_resp: float = 0.5,
               high_resp: float = 1.5, lit_frac: float = 0.5, lit_margin: float = 32.0,
               sky_sat_adu: float = 11000.0, headroom: Optional[float] = 1.5,
-              full_scale_adu: float = 16382.5, open_sky: Optional[np.ndarray] = None) -> Dict:
+              full_scale_adu: float = 16382.5, open_sky: Optional[np.ndarray] = None,
+              stuck_adu: Optional[float] = None) -> Dict:
     """Make the bit mask.
 
     Parameters
@@ -168,6 +170,9 @@ def make_mask(dark: np.ndarray, noise: np.ndarray, early: Optional[np.ndarray] =
     open_sky : ndarray, shape (2048, 2048), optional
         Sky frame without field stops, ADU, for the response where ``sky`` is not judged (behind the stops and
         next to their edges).
+    stuck_adu : float, optional
+        HIGH_DARK also wherever the master dark is above this, ADU. Pixels stuck at a high level pass the
+        headroom rule where the sky is faint, at the edges of the field. None leaves the rule out.
 
     Returns
     -------
@@ -202,6 +207,10 @@ def make_mask(dark: np.ndarray, noise: np.ndarray, early: Optional[np.ndarray] =
     else:
         bits[fixed_hd] |= BITS["HIGH_DARK"]
         thr["HIGH_DARK"] = {"rule": "fixed", "adu": high_dark_adu}
+    if stuck_adu is not None:
+        stuck = (dark > stuck_adu) & ~nan
+        thr["HIGH_DARK"].update(stuck_adu=float(stuck_adu), n_stuck_only=int((stuck & ((bits & BITS["HIGH_DARK"]) == 0)).sum()))
+        bits[stuck] |= BITS["HIGH_DARK"]
     base_bad = (bits & (BITS["LOW_CLIP"] | BITS["HIGH_CLIP"] | BITS["HIGH_DARK"])) != 0
     judged = ~base_bad & ~nan
 
