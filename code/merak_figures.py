@@ -3,10 +3,10 @@
 
 Usage
 -----
-    python3 merak_figures.py ROOT [--out FOLDER] [--only NAME ...]
+    python3 merak_figures.py ROOT [--out FOLDER] [--only NAME ...] [--tpe-run FOLDER]
 
 ``ROOT`` holds ``Merak_UT20261225/`` (raw) and ``reduction/`` (``calib_UT20261225_local/`` and ``Merak_UT20261225_wide/``). ``NAME`` is one of
-``calibration``, ``sequence``, ``psf``, ``strip`` and ``contrast``. Reads only, apart from the output folder (default
+``calibration``, ``sequence``, ``psf``, ``strip``, ``contrast`` and ``tpe`` (drawn only when named; ``--tpe-run`` is the KLIP-TPE run). Reads only, apart from the output folder (default
 ``ROOT/reduction/Merak_UT20261225_wide/figures/``), where files of the same names are replaced.
 
 Outputs
@@ -21,6 +21,8 @@ fig_strip.png
     Scatter of DX nod B's background in detector pixels, and its classical ADI image with and without the strip beside the field stop.
 fig_adi.png, fig_contrast.png
     Classical ADI images, and 5 sigma contrast against separation.
+fig_tpe.png
+    Score of every evaluation of a KLIP-TPE run, its running best and the validated winners.
 contrast_cadi.csv, psf_profiles.csv, numbers.json
     Values behind the figures and those quoted in the text.
 
@@ -515,6 +517,57 @@ def contrast(red: str, out: str) -> Dict:
                 "throughput": thr[p].tolist(), "contrast_5sigma": five[p].tolist()} for p in ims}
 
 
+def fig_tpe(run: str, out: str) -> Dict:
+    """Draw ``fig_tpe.png`` from the finished annuli of a KLIP-TPE run.
+
+    Parameters
+    ----------
+    run : str
+        Run folder, with ``results.jsonl`` and ``annulusNN/validation.json`` and ``final_setup.txt``.
+    out : str
+        Output folder.
+
+    Returns
+    -------
+    num : dict
+        Per annulus: evaluations, injected contrast, best search score, the winner's median S/N on fresh injections, their scatter and
+        the contrast at S/N 5, by scaling.
+    """
+    plt = style()
+    with open(os.path.join(run, "results.jsonl")) as fh:
+        rows = [json.loads(x) for x in fh if x.strip()]
+    # results.jsonl counts annuli from 0, the annulusNN folders from 1.
+    done = [k for k in sorted({r["annulus"] + 1 for r in rows}) if os.path.exists(os.path.join(run, f"annulus{k:02d}", "final_setup.txt"))]
+    fig, ax = plt.subplots(len(done), 1, figsize=(3.5, 0.55 + 1.75 * len(done)), layout="constrained", squeeze=False)
+    num = {}
+    for a, k in zip(ax[:, 0], done):
+        q = sorted((r for r in rows if r["annulus"] == k - 1 and r["phase"] in ("warmup", "tpe", "explore", "local", "seed")), key=lambda r: r["index"])
+        i, v = np.array([r["index"] for r in q]), np.array([r["score"] for r in q], float)
+        warm = np.array([r["phase"] == "warmup" for r in q])
+        text = dict(x.split(":", 1) for x in open(os.path.join(run, f"annulus{k:02d}", "final_setup.txt")) if ":" in x and not x.startswith("#"))
+        text = {a_.strip(): b_.strip() for a_, b_ in text.items()}
+        with open(os.path.join(run, f"annulus{k:02d}", "validation.json")) as fh:
+            val = json.load(fh)
+        c, won = float(q[0]["contrast"]), float(text["median_SNR"])
+        cand = [x for x in val if x["eval_index"] == int(text["step"]) - 1]
+        if not cand or not np.any(np.isclose(v[i == cand[0]["eval_index"]], cand[0]["search_score"], atol=1e-6)):
+            raise ValueError(f"annulus {k}: the winner in final_setup.txt does not match results.jsonl")
+        num[f"annulus{k}"] = {"evaluations": len(q), "contrast": c, "best_search": float(v.max()), "validated_snr": won, "partitions": text.get("nights", ""),
+                              "election_draws_sd": float(np.std(cand[0]["trials"], ddof=1)), "contrast_snr5": 5 * c / won, "edges_px": text["inrad/outrad"]}
+        a.plot(i[warm], v[warm], "o", ms=2.5, mfc="none", mew=0.6, color="0.5", label="Random")
+        a.plot(i[~warm], v[~warm], ".", ms=3, color="#31688e", label="Guided")
+        a.plot(i, np.maximum.accumulate(v), color="black", lw=1.2, label="Best So Far")
+        a.axhline(won, color="#d95f02", lw=1.4, ls="--", label="Winner, Validated")
+        e = [float(x) * PX for x in text["inrad/outrad"].replace("px", "").split("/")]
+        a.set(title=f"{e[0]:.1f}–{e[1]:.1f}″, Contrast {c * 1e4:.3g}" + r"$\times10^{-4}$", ylabel="Injected S/N", xlim=(-3, i.max() + 4), ylim=(-0.2, v.max() * 1.18))
+        a.grid(alpha=0.25, lw=0.5)
+    ax[-1, 0].set_xlabel("Evaluation")
+    fig.legend(*ax[0, 0].get_legend_handles_labels(), loc="outside lower center", ncols=2)
+    fig.savefig(os.path.join(out, "fig_tpe.png"), dpi=300)
+    plt.close(fig)
+    return num
+
+
 def main(argv: List[str]) -> int:
     """Run the command.
 
@@ -531,7 +584,8 @@ def main(argv: List[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("root")
     ap.add_argument("--out")
-    ap.add_argument("--only", nargs="+", choices=("calibration", "sequence", "psf", "strip", "contrast"))
+    ap.add_argument("--only", nargs="+", choices=("calibration", "sequence", "psf", "strip", "contrast", "tpe"))
+    ap.add_argument("--tpe-run")
     a = ap.parse_args(argv)
     red = os.path.join(a.root, "reduction", "Merak_UT20261225_wide")
     out = a.out or os.path.join(red, "figures")
@@ -543,7 +597,9 @@ def main(argv: List[str]) -> int:
             num = json.load(fh)
     todo = {"calibration": lambda: fig_calibration(a.root, red, out), "sequence": lambda: fig_sequence(red, out), "psf": lambda: fig_psf(red, out),
             "strip": lambda: fig_strip(red, out), "contrast": lambda: contrast(red, out)}
-    for name in a.only or todo:
+    if a.tpe_run:
+        todo["tpe"] = lambda: fig_tpe(a.tpe_run, out)
+    for name in a.only or [k for k in todo if k != "tpe"]:
         r = todo[name]()
         if r:
             num[name] = r
