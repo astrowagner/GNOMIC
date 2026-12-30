@@ -459,7 +459,9 @@ def run(st: Dict, resume: bool = False, stop_after: Optional[str] = None, redo_f
             w.writeheader()
             w.writerows(table)
     found, nod, table = sstate["stars"], sstate["nod"], sstate["table"]
-    if "why" not in sstate:     # also for a stars state from before the per-aperture test
+    # also for a stars state from before the per-aperture test; made anew until the backgrounds are, so that a seeded folder or
+    # --redo-from background takes the present settings
+    if "why" not in sstate or _load(work, "background") is None:
         split_y = None
         sp = os.path.join(work, "aperture_split.json")
         if os.path.exists(sp):
@@ -468,7 +470,7 @@ def run(st: Dict, resume: bool = False, stop_after: Optional[str] = None, redo_f
         if not any(len(q) > 4 for s in found for q in s):
             log("stars: this stars state has no FWHM per image (made before it was measured); the FWHM test "
                 "is skipped. Redo the stage with --redo-from stars to apply it")
-        good, why, mains = stars.aperture_good(found, st, split_y)
+        good, why, mains = stars.aperture_good(found, st, split_y, [r["t_mid_s"] for r in rows])
         sstate.update(good=good, why=why, mains=mains)
         _save(work, "stars", sstate)
     why, mains = sstate["why"], sstate["mains"]

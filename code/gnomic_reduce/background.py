@@ -190,8 +190,51 @@ def disk_mask(shape: Tuple[int, int], centers: Sequence[Tuple[float, float]], r:
     return m
 
 
-def median_background(js: Sequence[int], stars: Sequence[List], rad: float, stack, rows_per: int = 128) -> np.ndarray:
-    """Per-pixel median of background coadds with their own star images masked.
+def clipped_mean(v: np.ndarray, clip: float) -> np.ndarray:
+    """Average values along the first axis after leaving out those far from their median.
+
+    Parameters
+    ----------
+    v : ndarray, shape (m, ...)
+        Values. NaN counts as no data.
+    clip : float
+        Values more than this many sigma from the median are left out, sigma being half the range from the 16th to the 84th
+        percentile. 0 returns the median.
+
+    Returns
+    -------
+    out : ndarray of float32, shape (...)
+        For normal noise its variance is close to the mean's, 1.57 times less than the median's. NaN where there is no data.
+    """
+    v = np.asarray(v, np.float32)
+    shape, w = v.shape[1:], v.reshape(v.shape[0], -1).T.copy()
+    m = w.shape[1]
+    out = np.full(w.shape[0], np.nan, np.float32)
+    full = np.isfinite(w.sum(axis=1))
+    k = sorted({int(0.16 * (m - 1)), (m - 1) // 2, m // 2, int(np.ceil(0.84 * (m - 1)))})
+    if full.any():
+        p = np.partition(w[full], k, axis=1)
+        med = 0.5 * (p[:, (m - 1) // 2] + p[:, m // 2])
+        if clip > 0:
+            s = np.maximum(0.5 * (p[:, k[-1]] - p[:, k[0]]), 1e-6)
+            ok = np.abs(p - med[:, None]) <= clip * s[:, None]
+            med = np.where(ok, p, 0).sum(axis=1) / np.maximum(ok.sum(axis=1), 1)
+        out[full] = med
+    if (~full).any():
+        p = w[~full]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            lo, med, hi = np.nanpercentile(p, [16, 50, 84], axis=1)
+            if clip > 0:
+                s = np.maximum(0.5 * (hi - lo), 1e-6)
+                med = np.nanmean(np.where(np.abs(p - med[:, None]) <= clip * s[:, None], p, np.nan), axis=1)
+        out[~full] = med
+    return out.reshape(shape)
+
+
+def median_background(js: Sequence[int], stars: Sequence[List], rad: float, stack, rows_per: int = 128,
+                      clip: float = 0.0) -> np.ndarray:
+    """Per-pixel median, or clipped mean, of background coadds with their own star images masked.
 
     Parameters
     ----------
@@ -205,11 +248,13 @@ def median_background(js: Sequence[int], stars: Sequence[List], rad: float, stac
         Coadds (memory map).
     rows_per : int, default 128
         Rows taken at a time, to bound memory with many background coadds.
+    clip : float, default 0
+        Above 0, the mean without values this many sigma from the median (``clipped_mean``) takes the median's place.
 
     Returns
     -------
     med : ndarray of float32, shape (ny, nx)
-        NaN-ignoring median over ``js``; NaN where every background coadd is masked.
+        NaN-ignoring median or clipped mean over ``js``; NaN where every background coadd is masked.
     """
     ny, nx = stack.shape[1:]
     med = np.empty((ny, nx), np.float32)
@@ -222,6 +267,15 @@ def median_background(js: Sequence[int], stars: Sequence[List], rad: float, stac
     m = len(js)
     kth = (m - 1) // 2, m // 2
     rows_per = max(1, min(rows_per, 32))
+    if clip > 0:
+        for y0 in range(0, ny, rows_per):
+            y1 = min(y0 + rows_per, ny)
+            blk = np.empty((m, y1 - y0, nx), np.float32)
+            for q, j in enumerate(js):
+                blk[q] = stack[j, y0:y1]
+                blk[q][masks[j][y0:y1]] = np.nan
+            med[y0:y1] = clipped_mean(blk, clip)
+        return med
     for y0 in range(0, ny, rows_per):
         y1 = min(y0 + rows_per, ny)
         blk = np.empty((m, y1 - y0, nx), np.float32)
@@ -243,6 +297,50 @@ def median_background(js: Sequence[int], stars: Sequence[List], rad: float, stac
                 out[some] = np.nanmedian(part, axis=0)
         med[y0:y1] = out
     return med
+
+
+def linear_background(i: int, js: Sequence[int], t_s: np.ndarray, stars: Sequence[List], st: Dict, stack, cache: Dict) -> np.ndarray:
+    """Interpolate the background in time between the coadds before and after one coadd.
+
+    Parameters
+    ----------
+    i : int
+        Coadd index.
+    js : sequence of int
+        Its background coadds (``choose_background``).
+    t_s : ndarray, shape (n,)
+        Mid-time of every coadd, seconds.
+    stars : sequence of list
+        Star images of every coadd.
+    st : dict
+        Settings ``star_mask_radius``, ``bg_linear_min`` and ``bg_clip``.
+    stack : ndarray, shape (n, ny, nx)
+        Coadds.
+    cache : dict
+        The last few medians, changed in place, for coadds that share them.
+
+    Returns
+    -------
+    bg : ndarray of float32, shape (ny, nx)
+        The medians (``median_background``) of the background coadds before and after coadd i, weighted to its time. The median of
+        all of them where either side has fewer than ``bg_linear_min`` coadds, and either one alone where the other is masked.
+    """
+    def median(jj):
+        """``median_background``, kept for the next coadds."""
+        key = tuple(jj)
+        if key not in cache:
+            while len(cache) >= 6:
+                cache.pop(next(iter(cache)))
+            cache[key] = median_background(jj, stars, float(st["star_mask_radius"]), stack, clip=float(st["bg_clip"]))
+        return cache[key]
+    a, b = [j for j in js if t_s[j] < t_s[i]], [j for j in js if t_s[j] >= t_s[i]]
+    if min(len(a), len(b)) < int(st["bg_linear_min"]):
+        return median(js)
+    ta, tb = float(np.mean(t_s[a])), float(np.mean(t_s[b]))
+    w = (t_s[i] - ta) / (tb - ta)
+    A, B = median(a), median(b)
+    out = (1 - w) * A + w * B
+    return np.where(np.isfinite(out), out, np.where(np.isfinite(A), A, B)).astype(np.float32)
 
 
 def _fit_region(shape: Tuple[int, int], x: float, y: float, r: int, centers, rin: float) -> Tuple[slice, slice, np.ndarray]:
@@ -370,7 +468,7 @@ def bg_model(i: int, js: Sequence[int], k: int, stars: Sequence[List], st: Dict,
     Returns
     -------
     model : ndarray of float32, shape (ny, nx)
-        "median": the median. "scale": a x median + b, with a and b fitted by least squares
+        "median": the median. "linear": ``med`` as given (``linear_background``). "scale": a x median + b, with a and b fitted by least squares
         (one 3-sigma clip) to this coadd over the box of half size ``radius`` around the
         aperture's image, beyond ``bg_fit_rin`` from its star images, on good pixels, inside
         ``region`` and on the aperture's own side of the crossed field stops (``lobe_rows``).
@@ -389,8 +487,8 @@ def bg_model(i: int, js: Sequence[int], k: int, stars: Sequence[List], st: Dict,
     if med is None:
         med = median_background(js, stars, rad, stack)
     mode = st.get("bg_fit", "median")
-    if mode == "median" or not js:
-        return med, {"fit": "median"}
+    if mode in ("median", "linear") or not js:
+        return med, {"fit": mode}
     img = np.asarray(stack[i], dtype=np.float32)
     if mode == "pcabox":
         from .pcabox import paste
@@ -463,8 +561,9 @@ def bg_model(i: int, js: Sequence[int], k: int, stars: Sequence[List], st: Dict,
     return model, {"fit": "pca", "k": used, "a": a0, "b": b0}
 
 
-def destripe(img: np.ndarray, exclude: np.ndarray, quads: np.ndarray) -> np.ndarray:
-    """Subtract each readout row's median, per quadrant.
+def destripe(img: np.ndarray, exclude: np.ndarray, quads: np.ndarray, use: Optional[np.ndarray] = None,
+             axes: str = "x", min_px: int = 0) -> np.ndarray:
+    """Subtract the median of each detector column, row, or both, per quadrant.
 
     Parameters
     ----------
@@ -474,25 +573,36 @@ def destripe(img: np.ndarray, exclude: np.ndarray, quads: np.ndarray) -> np.ndar
         Pixels left out of the medians (star images).
     quads : ndarray of int, shape (ny, nx)
         Readout quadrant of each pixel (``layout.quadrant_map``, cut to the frame).
+    use : ndarray of bool, shape (ny, nx), optional
+        Pixels the medians may use, such as one aperture's lit field; None allows all.
+    axes : str, default "x"
+        "x" subtracts the median of each detector X column (one row as read), "y" that of each detector Y row (one column as read,
+        with its own amplifier), and "xy" the first and then the second.
+    min_px : int, default 0
+        A median over fewer pixels is not subtracted.
 
     Returns
     -------
     img : ndarray
-        The same array: in every quadrant, each detector X column (one row as read) minus its
-        NaN-ignoring median over the quadrant's pixels not in ``exclude``.
+        The same array.
     """
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
-        for q in np.unique(quads):
-            inq = quads == q
-            ys = np.nonzero(inq.any(axis=1))[0]
-            xs = np.nonzero(inq.any(axis=0))[0]
-            sl = (slice(ys[0], ys[-1] + 1), slice(xs[0], xs[-1] + 1))
-            block = img[sl]
-            use = np.where(exclude[sl] | ~inq[sl], np.nan, block)
-            med = np.nanmedian(use, axis=0)
-            med = np.where(np.isfinite(med), med, 0.0)
-            block -= np.where(inq[sl], med[None, :], 0.0).astype(block.dtype)
+        for ax in axes:
+            a = {"x": 0, "y": 1}[ax]
+            for q in np.unique(quads):
+                inq = quads == q
+                ys = np.nonzero(inq.any(axis=1))[0]
+                xs = np.nonzero(inq.any(axis=0))[0]
+                sl = (slice(ys[0], ys[-1] + 1), slice(xs[0], xs[-1] + 1))
+                block = img[sl]
+                off = exclude[sl] | ~inq[sl]
+                if use is not None:
+                    off = off | ~use[sl]
+                v = np.where(off, np.nan, block)
+                med = np.nanmedian(v, axis=a)
+                med = np.where(np.isfinite(med) & (np.isfinite(v).sum(axis=a) >= min_px), med, 0.0)
+                block -= np.where(inq[sl], np.expand_dims(med, a), 0.0).astype(block.dtype)
     return img
 
 
@@ -592,7 +702,7 @@ def lit_field(stack, st: Dict, nsample: int = 21) -> np.ndarray:
 
 
 def _init(stack_path, shape, bad_path, quads_path, fixpix_path, cut_paths, st, region_path="", pcab_args=None,
-          lit_path=""):
+          lit_path="", t_s=None):
     """Open the shared inputs once per worker process.
 
     Parameters
@@ -613,6 +723,8 @@ def _init(stack_path, shape, bad_path, quads_path, fixpix_path, cut_paths, st, r
         ``(folder, t_s)`` for ``pcabox.PcaBox`` (``bg_fit`` "pcabox").
     lit_path : str, default ""
         ``lit_field`` map (``.npy``), or "" for none.
+    t_s : ndarray, shape (n,), optional
+        Mid-time of every coadd, seconds (``bg_fit`` "linear").
 
     Returns
     -------
@@ -634,11 +746,12 @@ def _init(stack_path, shape, bad_path, quads_path, fixpix_path, cut_paths, st, r
             _G["fix"] = pickle.load(fh)
     _G["cuts"] = [np.memmap(p, np.float32, "r+", shape=(shape[0], 2 * r, 2 * r)) for p in cut_paths]
     _G["st"] = st
+    _G["t_s"] = t_s
 
 
 def subtract_one(i: int, js: Sequence[int], stars: Sequence[List], st: Dict, stack, bad, quads, fix,
                  k: int = 0, med: Optional[np.ndarray] = None, region: Optional[np.ndarray] = None,
-                 pcab=None) -> Tuple[np.ndarray, Dict]:
+                 pcab=None, lit: Optional[np.ndarray] = None) -> Tuple[np.ndarray, Dict]:
     """Background-subtract, destripe and fill one coadd.
 
     Parameters
@@ -667,6 +780,8 @@ def subtract_one(i: int, js: Sequence[int], stars: Sequence[List], st: Dict, sta
         Pixels the background fit may use (``bg_model``).
     pcab : pcabox.PcaBox, optional
         Libraries for ``bg_fit`` "pcabox" (``bg_model``).
+    lit : ndarray of bool, shape (ny, nx), optional
+        Lit field (``lit_field``), to which ``destripe_axes`` keeps the medians.
 
     Returns
     -------
@@ -696,7 +811,15 @@ def subtract_one(i: int, js: Sequence[int], stars: Sequence[List], st: Dict, sta
         sub[bad] = np.nan
     excl = disk_mask(shape, centers + others, rad)
     if st["destripe"]:
-        destripe(sub, excl, quads)
+        axes = st.get("destripe_axes") or ""
+        if axes:
+            use = np.broadcast_to(lobe_rows(shape[0], stars[i][k][1], st)[:, None], shape)
+            if lit is not None:
+                use = use & lit
+            wide = disk_mask(shape, centers + others, max(rad, float(st["destripe_star_r"])))
+            destripe(sub, wide, quads, use, axes, int(st["destripe_min_px"]))
+        else:
+            destripe(sub, excl, quads)
     v = sub[~excl]
     diag = {"resid_sigma": robust_sigma(v[::7]), "n_bg": len(js) if st["bg_mode"] != "spatial" else 0, "bg_fit": info}
     if fix is not None:
@@ -744,15 +867,18 @@ def _task(args) -> List[Dict]:
                 row["resid_sigma_sides"].append(float("nan"))
                 c[i] = np.nan
                 continue
-            key = (tuple(js), k if st.get("bg_fit", "median") != "median" else None)
+            key = (tuple(js), k if st.get("bg_fit", "median") != "median" or st.get("destripe_axes") else None)
             if key not in done:
-                if st["bg_mode"] != "spatial" and tuple(js) not in meds:
+                if st["bg_mode"] != "spatial" and st.get("bg_fit") == "linear":
+                    med = linear_background(i, js, _G["t_s"], stars, st, _G["stack"], _G.setdefault("halves", {}))
+                elif st["bg_mode"] != "spatial" and tuple(js) not in meds:
                     while len(meds) >= 4:
                         meds.pop(next(iter(meds)))
-                    meds[tuple(js)] = median_background(js, stars, float(st["star_mask_radius"]), _G["stack"])
+                    meds[tuple(js)] = median_background(js, stars, float(st["star_mask_radius"]), _G["stack"],
+                                                        clip=float(st["bg_clip"]))
                 done[key] = subtract_one(i, js, stars, st, _G["stack"], _G["bad"], _G["quads"], _G["fix"],
-                                         k=k, med=meds.get(tuple(js)), region=_G.get("region"),
-                                         pcab=_G.get("pcab"))
+                                         k=k, med=med if st.get("bg_fit") == "linear" else meds.get(tuple(js)),
+                                         region=_G.get("region"), pcab=_G.get("pcab"), lit=_G.get("lit"))
             sub, diag = done[key]
             x, y = stars[i][k][:2]
             c[i], x0, y0 = cut(sub, x, y, r)
@@ -833,7 +959,7 @@ def run(stack_path: str, shape: Tuple[int, int, int], rows: List[Dict], stars: S
     quads_path = os.path.join(work, "quads.npy")
     np.save(quads_path, quads)
     region_path = ""
-    if st["bg_mode"] != "spatial" and st.get("bg_fit", "median") != "median":
+    if st["bg_mode"] != "spatial" and st.get("bg_fit", "median") not in ("median", "linear"):
         region_path = os.path.join(work, "fit_region.npy")
         reg = fit_region(np.memmap(stack_path, np.float32, "r", shape=tuple(shape)), st)
         np.save(region_path, reg)
@@ -863,7 +989,7 @@ def run(stack_path: str, shape: Tuple[int, int, int], rows: List[Dict], stars: S
     nfr = np.array([int(rw.get("n_read") or rw.get("n") or 1) for rw in rows])
     bgs = [[choose_background(i, k, t_s, file_k, good, stars, st, nfr) if st["bg_mode"] != "spatial" else []
             for k in range(nk)] for i in range(n)]
-    share = float(st.get("bg_share_s") or 0) if st["bg_mode"] != "spatial" and st.get("bg_fit", "median") == "median" else 0.0
+    share = float(st.get("bg_share_s") or 0) if st["bg_mode"] != "spatial" and st.get("bg_fit", "median") in ("median", "linear") else 0.0
     if share > 0:
         for k in range(nk):
             share_backgrounds(bgs, k, t_s, stars, share)
@@ -889,7 +1015,7 @@ def run(stack_path: str, shape: Tuple[int, int, int], rows: List[Dict], stars: S
     with ProcessPoolExecutor(max_workers=max(1, min(st["workers"], len(tasks))), mp_context=ctx,
                              initializer=_init,
                              initargs=(stack_path, shape, bad_path, quads_path, fixpix_path, cut_paths, st, region_path,
-                                       pcab_args, lit_path)) as ex:
+                                       pcab_args, lit_path, t_s)) as ex:
         for j, res in enumerate(ex.map(_task, tasks), 1):
             for d in res:
                 diag[d["idx"]] = d

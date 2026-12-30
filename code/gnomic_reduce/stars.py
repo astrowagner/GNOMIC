@@ -48,7 +48,7 @@ import multiprocessing as mp
 import warnings
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
-from typing import Dict, List, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from scipy import ndimage
@@ -322,7 +322,52 @@ def image_fwhm(img: np.ndarray, x: float, y: float, half: int = 30) -> float:
     return float("nan") if f is None else float(f)
 
 
-def aperture_good(stars: Sequence[List], st: Dict, split_y: float = None) -> Tuple[List[List[bool]], List[List[str]], List[List]]:
+def open_loop(t_s: Sequence[float], x: Sequence[float], y: Sequence[float], peak: Sequence[float], st: Dict) -> np.ndarray:
+    """Find the images of one aperture at one nod position that were taken with the adaptive optics loop open.
+
+    Before each nod the loop opens, the image broadens and the star drifts by 10 px or more, for about 10 s. After the nod it takes
+    about 3 s to close.
+
+    Parameters
+    ----------
+    t_s : sequence of float
+        Mid-times, seconds, in order.
+    x, y : sequence of float
+        Star positions, px.
+    peak : sequence of float
+        Star peaks (``find_stars``), ADU.
+    st : dict
+        Settings ``loop_peak_min``, ``loop_offset_max``, ``loop_window_min``, ``loop_guard`` and ``bin_max_gap_s``.
+
+    Returns
+    -------
+    bad : ndarray of bool, shape (n,)
+        True where the peak is under ``loop_peak_min`` of the median within ``loop_window_min`` minutes, or the star is more than
+        ``loop_offset_max`` px from the median position of its visit, and for the ``loop_guard`` images on each side of those in
+        the same visit. A visit ends at a pause longer than ``bin_max_gap_s``. The medians hold as long as the loop is closed
+        most of the time; where it is open for most of a visit, only the peak shows it.
+    """
+    t, x, y, peak = (np.asarray(v, float) for v in (t_s, x, y, peak))
+    bad = np.zeros(t.size, bool)
+    if not t.size:
+        return bad
+    win = 60.0 * float(st["loop_window_min"])
+    for i in range(t.size):
+        bad[i] = peak[i] < float(st["loop_peak_min"]) * np.median(peak[np.abs(t - t[i]) <= win])
+    guard = int(st["loop_guard"])
+    for v in np.split(np.arange(t.size), np.nonzero(np.diff(t) > float(st["bin_max_gap_s"]))[0] + 1):
+        ref = v[~bad[v]] if (~bad[v]).any() else v
+        bad[v] |= np.hypot(x[v] - np.median(x[ref]), y[v] - np.median(y[ref])) > float(st["loop_offset_max"])
+        seen, core = bad[v].copy(), bad[v].copy()
+        for g in range(1, guard + 1):
+            core[g:] |= seen[:-g]
+            core[:-g] |= seen[g:]
+        bad[v] = core
+    return bad
+
+
+def aperture_good(stars: Sequence[List], st: Dict, split_y: float = None,
+                  t_s: Optional[Sequence[float]] = None) -> Tuple[List[List[bool]], List[List[str]], List[List]]:
     """Decide which aperture images are good enough to reduce.
 
     Parameters
@@ -334,6 +379,8 @@ def aperture_good(stars: Sequence[List], st: Dict, split_y: float = None) -> Tup
         ``split_margin``, ``static_px``, ``static_snr_frac``, ``star_snr_frac``.
     split_y : float, optional
         Detector Y of the SX/DX split; None skips the split test.
+    t_s : sequence of float, optional
+        Mid-time of every coadd, seconds, for the open-loop test (``open_loop``); None skips it.
 
     Returns
     -------
@@ -342,8 +389,8 @@ def aperture_good(stars: Sequence[List], st: Dict, split_y: float = None) -> Tup
     why : list of list of str
         Per coadd and aperture: "ok", "missing", "split" (at the split line), "fwhm" (broader
         than allowed), "faint" (peak S/N under ``star_snr_frac`` of the aperture's median: a noise peak in a coadd
-        without the star), "fixed" (a field feature that does not move) or "position" (away from
-        every main position). The first failing test is named, in that order.
+        without the star), "fixed" (a field feature that does not move), "position" (away from
+        every main position) or "loop" (``open_loop``). The first failing test is named, in that order.
     mains : list of list
         Per aperture, its main positions as [x, y, n_images]: running clusters (``nod_tol``) of
         the images that pass the split and FWHM tests, holding at least ``main_pos_frac`` of them.
@@ -397,6 +444,14 @@ def aperture_good(stars: Sequence[List], st: Dict, split_y: float = None) -> Tup
         for i in sharp:
             if why[i][k] == "ok" and not any(np.hypot(*(pos[i] - c)) <= float(st["pos_tol"]) for c, _ in main):
                 why[i][k] = "position"
+        if t_s is not None and st.get("loop_peak_min") and main:
+            near = {i: int(np.argmin([np.hypot(*(pos[i] - c)) for c, _ in main])) for i in sharp if why[i][k] == "ok"}
+            for j in range(len(main)):
+                ii = [i for i in sorted(near) if near[i] == j]
+                for i, b in zip(ii, open_loop([t_s[i] for i in ii], [pos[i][0] for i in ii], [pos[i][1] for i in ii],
+                                              [stars[i][k][3] for i in ii], st)):
+                    if b:
+                        why[i][k] = "loop"
     good = [[w == "ok" for w in row] for row in why]
     return good, why, mains
 

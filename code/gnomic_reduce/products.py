@@ -24,6 +24,7 @@ from reduce_nomic import binning, geometry, idl
 from reduce_nomic.idl import FixPix
 from reduce_nomic.pipeline import preclean_and_bin, write_cube_products
 
+from .background import clipped_mean
 from .unstable import mask_cuts
 
 KEEP_R = 60.0
@@ -175,7 +176,10 @@ def bins_without_gaps(t_mid: Optional[Sequence[float]], max_gap: Optional[float]
         a, e = np.asarray(angles, float), np.asarray(exptimes, float)
         res = []
         for g in bin_groups(np.asarray(t_mid, float)[idx], n, float(max_gap)):
-            b = old(cube, a[g], e[g], {**st, "prebin": max(2, g.size)}, index=idx[g])
+            clip = st["prebin_type"] == "clip"
+            b = old(cube, a[g], e[g], {**st, "prebin": max(2, g.size), "prebin_type": "mean" if clip else st["prebin_type"]}, index=idx[g])
+            if clip and g.size > 2:
+                b[0][0] = clipped_mean(cube[idx[g]], float(st["prebin_clip"]))
             if min_share > 0:
                 have = np.zeros(cube.shape[1:], int)
                 for i in idx[g]:

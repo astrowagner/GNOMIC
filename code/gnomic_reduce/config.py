@@ -61,6 +61,11 @@ GNOMIC_DEFAULTS: Dict[str, Any] = {
     "star_fwhm_min": 8.0,       # a peak sharper than this (px) is a hot pixel, not a star (lambda/D is about 25 px at 11 um)
     "star_snr_frac": 0.2,       # an image is good only with peak S/N at least this share of the aperture's median
     "fwhm_max_ratio": 1.5,      # an image is good only with FWHM at most this times the aperture's median FWHM
+    "loop_peak_min": 0.9,       # an image was taken with the adaptive optics loop open when its peak is under this share of the
+                                # median at its nod position within loop_window_min; None = no open-loop test
+    "loop_offset_max": 3.0,     # ... or when the star is farther than this (px) from the visit's median position
+    "loop_window_min": 5.0,     # ... minutes
+    "loop_guard": 1,            # ... and so were this many images on each side of it
     "split_margin": 40.0,       # images within this many px of the SX/DX split are not stars
     "static_px": 0.1,           # 3+ images at one place scattering less than this (px), and faint, are a field feature
     "static_snr_frac": 0.5,     # ... faint: median peak S/N below this share of the aperture's median
@@ -74,7 +79,10 @@ GNOMIC_DEFAULTS: Dict[str, Any] = {
     "bg_min_gap": 1,            # least distance in files between a coadd and its background files
     "bg_share_s": 12.0,         # "median": an aperture's coadds of one nod within this many seconds share the background coadds of
                                 # the middle one, which saves most of the time; 0 = each coadd its own
-    "bg_fit": "median",         # "median"; "scale": a x median + b fitted around the star; "pca": bg_pca_k components of
+    "bg_clip": 4.0,             # average the background coadds after leaving out values this many sigma from their median;
+                                # 0 = take the median, which is 1.25 times noisier
+    "bg_linear_min": 20,        # "linear" needs this many background coadds on each side
+    "bg_fit": "linear",         # "linear": the medians before and after the coadd, interpolated in time; "median"; "scale": a x median + b fitted around the star; "pca": bg_pca_k components of
                                 # the window's coadds; "pcabox": bg_pca_k components of the opposite nod's coadds within
                                 # bg_pca_window_min, in a box around the nod position (gnomic_reduce.pcabox)
     "bg_pca_k": 5,              # "pca", "pcabox": principal components fitted
@@ -94,7 +102,13 @@ GNOMIC_DEFAULTS: Dict[str, Any] = {
     "bg_fit_rin": 80.0,         # "scale"/"pca": fit only pixels farther than this from the coadd's star images, px
     "bg_spatial_sigma": 30.0,   # "spatial" mode: Gaussian sigma of the smooth background, pixels
     "star_mask_radius": 40.0,   # star images within this radius are masked in background frames, pixels
-    "destripe": True,           # subtract each readout row's median (a detector X column per quadrant)
+    "destripe": True,           # subtract the median of detector rows or columns, per quadrant (destripe_axes)
+    "destripe_axes": "y",       # "y": each detector Y row (one column as read, with its own amplifier), "x": each X column, "xy": both,
+                                # over the aperture's own lit field; "" = each X column over the whole quadrant, as before 2026-12-30.
+                                # At the PSF's scale the noise lies along the Y rows (noise_lab.py on Merak, UT 2026-12-25: 0.066
+                                # to 0.035 ADU per 40 s bin); the X columns gain 2% and are short, so they take light from companions
+    "destripe_star_r": 120.0,   # ... leaving out this radius around the stars and their places in the background coadds, px
+    "destripe_min_px": 100,     # ... and columns or rows with fewer pixels than this
     "fixpix": True,             # fill bad pixels with reduce_nomic's FixPix
     # angles
     "pa_source": "auto",        # "auto": LBT_PARA/LBT_PAE where valid, else computed; "header"; "compute"
@@ -109,6 +123,8 @@ GNOMIC_DEFAULTS: Dict[str, Any] = {
     "fwhm_px": None,            # PSF FWHM for the align reference, pixels; None = measured
     "split_nods": False,        # align, select and bin each nod position by itself: cube 1 is nod A (the larger X), cube 2 nod B
     "chunk": 200,               # coadds per chunk (each chunk is aligned and centered on its own median)
+    "prebin_type": "clip",      # "clip": mean of a bin's coadds without values prebin_clip sigma from their median; "median"; "mean"
+    "prebin_clip": 4.0,
     "prebin": 10,               # coadds per binned frame (10 x 1.2 s = 12 s)
     "bin_max_gap_s": 45.0,      # a binned frame holds no coadds on both sides of a longer pause, such as the other nod; None = it may
     "bin_min_share": 0.9,       # a binned pixel is NaN with sky in a smaller share of its coadds (the masked areas move with the star)
