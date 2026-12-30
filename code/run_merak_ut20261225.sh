@@ -68,6 +68,6 @@ if [[ "${WHAT}" == tpe ]]; then
   MORE=()
   if [[ -d "${WIDE:?}/klip_tpe/run_Merak_UT20261225_wide_comb" ]]; then MORE=(--resume); fi
   "${HOME:?}/venvs/gnomic-kliptpe/bin/klip-tpe-gnomic" "${WIDE:?}" --tag comb --workers "${WORKERS}" \
-    --n-iter 5000 2500 --n-init 250 --filter-max 63 --use-contrast 1.2e-3 4e-4 4e-4 4e-4 4e-4 5e-4 ${MORE[@]+"${MORE[@]}"}
+    --n-iter 5000 2500 --n-init 250 --use-contrast 1.2e-3 4e-4 4e-4 4e-4 4e-4 5e-4 ${MORE[@]+"${MORE[@]}"}
 fi
 echo "done: ${WHAT}"

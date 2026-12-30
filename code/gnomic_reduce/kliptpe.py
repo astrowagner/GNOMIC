@@ -19,8 +19,8 @@ as no data), and frames whose star lies more than ``MAX_OFFSET_PX`` from the cen
 Everything else is KLIP-TPE's own ``generic`` command, run with these loaders and with its search
 space changed for GNOMIC:
 
-- ``filter``, the high-pass width, is searched to 25 NOMIC pixels (0.0179 arcsec) in GNOMIC's
-  pixels, not to 25 px, and starts from the same angular width (``--filter-max`` sets another end);
+- ``filter``, the high-pass width, is searched over ``FILTER_ARCSEC``, 15 to 101 px, about 0.55 to 3.7
+  FWHM, and not from 0 to 25 px (``--filter-min`` and ``--filter-max`` set other ends);
 - ``anglemax`` is held open when the field rotates less than ``MIN_SPAN_DEG``: its floor is
   20 deg, so it could not act;
 - ``comb_type``, the combination of the derotated frames, is searched among ``COMB_TYPES`` for each
@@ -34,7 +34,7 @@ Usage
     klip-tpe-gnomic REDUCTION [--tag TAG] [--workers N] [--resume] [--smoke] [--no-show]
                     [--sides SX DX] [--ann-arcsec 0 0.7 1.5 ...] [--n-iter N ...] [--n-init N ...]
                     [--comb-type search|nwadi|mean|median] [--mean-sub search|none|spatial|temporal|both]
-                    [--filter-max PX] [--use-contrast C ...] [--pxscale S] [--lam M] [--dry-run] [-- KLIP-TPE OPTIONS]
+                    [--filter-min PX] [--filter-max PX] [--use-contrast C ...] [--pxscale S] [--lam M] [--dry-run] [-- KLIP-TPE OPTIONS]
 
 ``REDUCTION`` is a finished ``reduce-gnomic`` output folder, such as ``Procyon_UT20261219``. The run
 goes to ``REDUCTION/klip_tpe/run_<REDUCTION's name>_<TAG>``, so that the live window, which KLIP-TPE
@@ -67,7 +67,10 @@ LAM = 11.1e-6                    # m, the N' band center that reduce_nomic's KLI
 PSF_HALF_ARCSEC = 30 * NOMIC_PXSCALE       # reduce_nomic's 30 px box half size
 MAX_OFFSET_PX = 8.0              # reduce_nomic's 5 NOMIC px
 MIN_SPAN_DEG = 25.0
-FILTER_NOMIC = (25, 12)          # KLIP-TPE's top and starting high-pass width, NOMIC px
+#: Narrowest, starting and widest high-pass searched, arcsec: 15, 45 and 101 px. Narrower than half the FWHM the filter
+#: takes the companion with the noise. The S/N of injected companions peaks near 1 FWHM in the first annulus and at 1.7 to 3 FWHM in the next two
+#: (sweep_filter.py on Merak, UT 2026-12-25), which the end used before 2026-12-30, 42 px, left out.
+FILTER_ARCSEC = (0.161, 0.483, 1.085)
 COMB_TYPES = ("nwadi", "mean", "median")                     # KLIP-TPE's combinations; the first is its default
 MEAN_SUBS = ("none", "spatial", "temporal", "both")          # klip_tpe.klip.MEAN_SUBS
 #: reduce_nomic's name of a cube of every binned frame: prefix and cube number.
@@ -214,7 +217,34 @@ def add_comb_type(space) -> None:
                                             base="comb_type", partition=pid, doc="combination of the derotated frames"))
 
 
-def install(pxscale: float, comb_type: Optional[str] = None, filter_max: Optional[int] = None) -> None:
+def filter_range(pxscale: float, filter_min: Optional[int] = None, filter_max: Optional[int] = None) -> Tuple[int, int, int]:
+    """Return the high-pass widths searched and the one the search starts from.
+
+    Parameters
+    ----------
+    pxscale : float
+        Plate scale, arcsec per px.
+    filter_min, filter_max : int or None, default None
+        Narrowest and widest width, px. None takes ``FILTER_ARCSEC``'s, made odd.
+
+    Returns
+    -------
+    lo, start, hi : int
+        Narrowest, starting and widest width, px. The start is clipped to the ends.
+
+    Raises
+    ------
+    ValueError
+        When the narrowest is negative or not below the widest.
+    """
+    lo, start, hi = (2 * int(v / pxscale // 2) + 1 for v in FILTER_ARCSEC)
+    lo, hi = lo if filter_min is None else filter_min, hi if filter_max is None else filter_max
+    if not 0 <= lo < hi:
+        raise ValueError(f"high-pass range {lo} to {hi} px")
+    return lo, min(max(start, lo), hi), hi
+
+
+def install(pxscale: float, comb_type: Optional[str] = None, filter_max: Optional[int] = None, filter_min: Optional[int] = None) -> None:
     """Make this process's ``klip-tpe generic`` read GNOMIC reductions.
 
     Parameters
@@ -224,8 +254,8 @@ def install(pxscale: float, comb_type: Optional[str] = None, filter_max: Optiona
     comb_type : str or None, default None
         "search" searches the combination of the derotated frames, a name of ``COMB_TYPES`` fixes it, and
         None leaves KLIP-TPE's own, as for a resumed run, whose space comes from its checkpoint.
-    filter_max : int, optional
-        Widest high-pass searched, px (default ``FILTER_NOMIC``'s, in GNOMIC's pixels).
+    filter_max, filter_min : int or None, default None
+        Widest and narrowest high-pass searched, px (:func:`filter_range`).
 
     Returns
     -------
@@ -253,11 +283,10 @@ def install(pxscale: float, comb_type: Optional[str] = None, filter_max: Optiona
         if comb_type in COMB_TYPES:
             kw["pin"] = dict(kw.get("pin") or {}, comb_type=comb_type)
         space = plain_space(reducer, *args, **kw)
-        f = NOMIC_PXSCALE / pxscale
+        lo, start, hi = filter_range(pxscale, filter_min, filter_max)
         for p in space.params:
             if p.name == "filter" or p.name.startswith("filter_"):
-                p.hi = type(p.hi)(filter_max or round(FILTER_NOMIC[0] * f))
-                p.default = type(p.default)(round(FILTER_NOMIC[1] * f))
+                p.lo, p.default, p.hi = type(p.lo)(lo), type(p.default)(start), type(p.hi)(hi)
         if comb_type == "search":
             add_comb_type(space)
         return space
@@ -343,16 +372,17 @@ def annuli(half: int, pxscale: float, filter_max: Optional[int] = None) -> List[
     pxscale : float
         Plate scale, arcsec per px.
     filter_max : int, optional
-        Widest high-pass, px (default ``FILTER_NOMIC``'s).
+        Widest high-pass, px (default :func:`filter_range`'s).
 
     Returns
     -------
     edges : list of float
         The edges of ``ANN_ARCSEC``, arcsec, that leave half the widest high-pass (which zeroes the
         frame's border) inside the frame, then that limit itself, rounded down to 0.1 arcsec, when
-        it adds at least 0.3 arcsec: 0, 0.7, 1.5, 1.9 for 200 px and all of them for 440 px.
+        it adds at least 0.3 arcsec: with the default filters 0, 0.7, 1.5 for 200 px, and for 440 px
+        ``ANN_ARCSEC`` with 4.1 in place of 4.3.
     """
-    lim = (half - (filter_max or round(FILTER_NOMIC[0] * NOMIC_PXSCALE / pxscale)) / 2) * pxscale
+    lim = (half - (filter_max or filter_range(pxscale)[2]) / 2) * pxscale
     edges = [e for e in ANN_ARCSEC if e <= lim]
     last = np.floor(lim * 10) / 10
     if len(edges) < len(ANN_ARCSEC) and last - edges[-1] >= 0.3:
@@ -410,12 +440,17 @@ def main(argv: Sequence[str]) -> int:
     ap.add_argument("--n-init", type=int, nargs="+", default=[100])
     ap.add_argument("--comb-type", choices=("search",) + COMB_TYPES, default="search")
     ap.add_argument("--mean-sub", choices=("search",) + MEAN_SUBS, default="search")
+    ap.add_argument("--filter-min", type=int)
     ap.add_argument("--filter-max", type=int)
     ap.add_argument("--use-contrast", type=float, nargs="+")
     ap.add_argument("--pxscale", type=float, default=PXSCALE)
     ap.add_argument("--lam", type=float, default=LAM)
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
+    try:
+        filter_range(a.pxscale, a.filter_min, a.filter_max)
+    except ValueError as exc:
+        ap.error(str(exc))
     red = os.path.abspath(a.reduction)
     try:
         data = data_args(red, a.sides, a.pxscale, a.lam)
@@ -466,7 +501,7 @@ def main(argv: Sequence[str]) -> int:
     except ImportError as exc:
         print(f"klip-tpe is not installed here ({exc}); see the README's KLIP-TPE section", file=sys.stderr)
         return 2
-    install(a.pxscale, None if a.resume else a.comb_type, a.filter_max)
+    install(a.pxscale, None if a.resume else a.comb_type, a.filter_max, a.filter_min)
     sys.argv = ["klip-tpe"] + cmd
     out = cli.main(cmd)
     return int(out or 0)
