@@ -470,6 +470,9 @@ def run(st: Dict, resume: bool = False, stop_after: Optional[str] = None, redo_f
         if not any(len(q) > 4 for s in found for q in s):
             log("stars: this stars state has no FWHM per image (made before it was measured); the FWHM test "
                 "is skipped. Redo the stage with --redo-from stars to apply it")
+        if not sstate.get("refined") and st["bg_mode"] == "nod":
+            found = stars.refine(stack_path, shape, bad_path, found, [r["t_mid_s"] for r in rows], st, split_y, log)
+            sstate.update(stars=found, refined=True)
         good, why, mains = stars.aperture_good(found, st, split_y, [r["t_mid_s"] for r in rows])
         sstate.update(good=good, why=why, mains=mains)
         _save(work, "stars", sstate)

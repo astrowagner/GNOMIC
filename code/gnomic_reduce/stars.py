@@ -322,6 +322,142 @@ def image_fwhm(img: np.ndarray, x: float, y: float, half: int = 30) -> float:
     return float("nan") if f is None else float(f)
 
 
+def nod_groups_of(main: Sequence[Sequence[float]], pos_tol: float) -> List[int]:
+    """Number an aperture's main positions by nod position.
+
+    Parameters
+    ----------
+    main : sequence of (float, float, ...)
+        Main positions, px.
+    pos_tol : float
+        Positions within twice this distance, px, are one nod position whose pointing changed.
+
+    Returns
+    -------
+    group : list of int
+        One number per main position, the same for positions that belong together.
+    """
+    group = list(range(len(main)))
+    for a in range(len(main)):
+        for b in range(a):
+            if np.hypot(main[a][0] - main[b][0], main[a][1] - main[b][1]) <= 2 * pos_tol:
+                old, new = group[a], group[b]
+                group = [new if g == old else g for g in group]
+    return group
+
+
+def _refine_task(args) -> List[Tuple[int, float, float, float]]:
+    """Measure the star of one aperture at one nod position in a block of time (worker).
+
+    Parameters
+    ----------
+    args : tuple
+        ``(stack_path, shape, bad_path, idx, bg, center, half, reach)``: the coadds, those for the background, the nod position (x, y),
+        the half size of the box and how far from its center the star is searched, px.
+
+    Returns
+    -------
+    res : list of (int, float, float, float)
+        Coadd, x, y and peak, in the frame's px and ADU.
+    """
+    stack_path, shape, bad_path, idx, bg, center, half, reach = args
+    mm = np.memmap(stack_path, np.float32, "r", shape=tuple(shape))
+    x0, y0 = max(int(center[0]) - half, 0), max(int(center[1]) - half, 0)
+    box = (slice(y0, min(y0 + 2 * half, shape[1])), slice(x0, min(x0 + 2 * half, shape[2])))
+    ref = np.median(np.stack([mm[(j,) + box] for j in bg]), axis=0)
+    ok = np.isfinite(ref)
+    if bad_path:
+        ok &= ~np.load(bad_path, mmap_mode="r")[box]
+    yy, xx = np.indices(ref.shape)
+    near = np.hypot(yy + y0 - center[1], xx + x0 - center[0]) <= reach
+    blur = lambda v, s: ndimage.gaussian_filter(v.astype(np.float32), s)          # noqa: E731
+    wide, narrow = np.maximum(blur(ok, 6), 0.05), np.maximum(blur(ok, 3), 0.05)
+    res = []
+    for i in idx:
+        d = np.where(ok, mm[(i,) + box] - ref, 0.0)
+        d = np.where(ok, d - np.median(d[ok]), 0.0)
+        s6, s3 = blur(d, 6) / wide, blur(d, 3) / narrow
+        cy, cx = np.unravel_index(np.argmax(np.where(near, s6, -np.inf)), s6.shape)
+        for _ in range(8):
+            w = np.clip(s6 - 0.4 * s6[int(round(cy)), int(round(cx))], 0, None) * (np.hypot(yy - cy, xx - cx) <= 20)
+            if w.sum() <= 0:
+                break
+            cy, cx = float((w * yy).sum() / w.sum()), float((w * xx).sum() / w.sum())
+        res.append((int(i), cx + x0, cy + y0, float(ndimage.map_coordinates(s3, [[cy], [cx]], order=1)[0])))
+    return res
+
+
+def refine(stack_path: str, shape: Tuple[int, int, int], bad_path: str, stars: Sequence[List], t_s: Sequence[float], st: Dict,
+           split_y: Optional[float] = None, log=print) -> List[List]:
+    """Measure the stars' positions and peaks again, over the background of the opposite nod.
+
+    The first search subtracts one median of the whole sequence, which holds part of the star at every nod position, so its positions
+    can be off by 10 px and its peaks too low.
+
+    Parameters
+    ----------
+    stack_path, shape, bad_path
+        As for ``run``.
+    stars : sequence of list
+        ``run``'s result.
+    t_s : sequence of float
+        Mid-time of every coadd, seconds.
+    st : dict
+        Settings of ``aperture_good``, ``star_search_r`` and ``workers``.
+    split_y : float, optional
+        Detector Y of the SX/DX split.
+    log : callable, default print
+        Progress output.
+
+    Returns
+    -------
+    out : list of list
+        A copy of ``stars`` with new x, y and peak wherever an image was found within ``star_search_r`` of a nod position. The background
+        is the median of up to 40 coadds of the other nod positions, those nearest in time to each 5-minute block.
+    """
+    _, _, mains = aperture_good(stars, dict(st, loop_peak_min=None), split_y)
+    out = [[tuple(q) for q in s] for s in stars]
+    t = np.asarray(t_s, float)
+    reach, tasks, which = float(st["star_search_r"]), [], []
+    for k, main in enumerate(mains):
+        group = nod_groups_of(main, float(st["pos_tol"]))
+        centers = {}
+        for g in set(group):
+            m = np.array([c for c, q in zip(main, group) if q == g], float)
+            centers[g] = tuple(np.average(m[:, :2], axis=0, weights=m[:, 2]))
+        if len(centers) < 2:
+            continue
+        near = {g: [] for g in centers}
+        for i, s in enumerate(stars):
+            if len(s) > k and s[k][2] > 0:
+                d = {g: np.hypot(s[k][0] - c[0], s[k][1] - c[1]) for g, c in centers.items()}
+                g = min(d, key=d.get)
+                if d[g] <= reach:
+                    near[g].append(i)
+        for g, c in centers.items():
+            other = np.array(sorted(i for q in near if q != g for i in near[q]))
+            mine = np.array(near[g])
+            if not mine.size or other.size < 5:
+                continue
+            for b in np.unique(t[mine] // 300):
+                idx = mine[t[mine] // 300 == b]
+                bg = other[np.argsort(np.abs(t[other] - t[idx].mean()))[:40]]
+                tasks.append((stack_path, tuple(shape), bad_path, idx.tolist(), bg.tolist(), c, int(reach) + 40, reach))
+                which.append(k)
+    moved = []
+    with ProcessPoolExecutor(max_workers=max(1, min(int(st["workers"]), max(len(tasks), 1))), mp_context=mp.get_context("spawn")) as ex:
+        for k, res in zip(which, ex.map(_refine_task, tasks)):
+            for i, x, y, peak in res:
+                q = list(out[i][k])
+                moved.append(np.hypot(q[0] - x, q[1] - y))
+                q[0], q[1], q[3] = x, y, peak
+                out[i][k] = tuple(q)
+    if moved:
+        log(f"  stars: {len(moved)} images measured again over the opposite nod's background; moved by {np.median(moved):.1f} px "
+            f"(median), {np.percentile(moved, 95):.1f} px (95%)")
+    return out
+
+
 def open_loop(t_s: Sequence[float], x: Sequence[float], y: Sequence[float], peak: Sequence[float], st: Dict) -> np.ndarray:
     """Find the images of one aperture at one nod position that were taken with the adaptive optics loop open.
 
@@ -445,13 +581,7 @@ def aperture_good(stars: Sequence[List], st: Dict, split_y: float = None,
             if why[i][k] == "ok" and not any(np.hypot(*(pos[i] - c)) <= float(st["pos_tol"]) for c, _ in main):
                 why[i][k] = "position"
         if t_s is not None and st.get("loop_peak_min") and main:
-            # main positions within 2 pos_tol of each other are one nod position whose pointing changed during the sequence
-            group = list(range(len(main)))
-            for a in range(len(main)):
-                for b in range(a):
-                    if np.hypot(*(main[a][0] - main[b][0])) <= 2 * float(st["pos_tol"]):
-                        old, new = group[a], group[b]
-                        group = [new if g == old else g for g in group]
+            group = nod_groups_of([c for c, _ in main], float(st["pos_tol"]))
             near = {i: group[int(np.argmin([np.hypot(*(pos[i] - c)) for c, _ in main]))] for i in sharp if why[i][k] == "ok"}
             for j in sorted(set(group)):
                 ii = [i for i in sorted(near) if near[i] == j]
