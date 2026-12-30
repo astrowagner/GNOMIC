@@ -3,10 +3,10 @@
 
 Usage
 -----
-    python3 merak_figures.py ROOT [--out FOLDER] [--only NAME ...] [--tpe-run FOLDER]
+    python3 merak_figures.py ROOT [--out FOLDER] [--only NAME ...] [--tpe-run FOLDER] [--filter-sweep CSV]
 
 ``ROOT`` holds ``Merak_UT20261225/`` (raw) and ``reduction/`` (``calib_UT20261225_local/`` and ``Merak_UT20261225_wide/``). ``NAME`` is one of
-``calibration``, ``sequence``, ``psf``, ``strip``, ``contrast`` and ``tpe`` (drawn only when named; ``--tpe-run`` is the KLIP-TPE run). Reads only, apart from the output folder (default
+``calibration``, ``sequence``, ``psf``, ``strip``, ``contrast`` and ``tpe`` (drawn only when named; ``--tpe-run`` is the KLIP-TPE run), ``filter`` (when ``--filter-sweep`` gives sweep_filter.py's table). Reads only, apart from the output folder (default
 ``ROOT/reduction/Merak_UT20261225_wide/figures/``), where files of the same names are replaced.
 
 Outputs
@@ -23,6 +23,8 @@ fig_adi.png, fig_contrast.png
     Classical ADI images, and 5 sigma contrast against separation.
 fig_tpe.png
     Score of every evaluation of a KLIP-TPE run, its running best and the validated winners.
+fig_filter.png
+    Injected S/N against the width of the high-pass filter in each annulus.
 contrast_cadi.csv, psf_profiles.csv, numbers.json
     Values behind the figures and those quoted in the text.
 
@@ -568,6 +570,47 @@ def fig_tpe(run: str, out: str) -> Dict:
     return num
 
 
+def fig_filter(table: str, out: str) -> Dict:
+    """Draw ``fig_filter.png`` from sweep_filter.py's table.
+
+    Parameters
+    ----------
+    table : str
+        The CSV file. Annuli in which some width is missing are left out.
+    out : str
+        Output folder.
+
+    Returns
+    -------
+    num : dict
+        By annulus, the median S/N at each width in px.
+    """
+    import csv
+    plt = style()
+    score: Dict = {}
+    with open(table, newline="") as fh:
+        for r in csv.DictReader(fh):
+            if r["setting"] == "winner":
+                k = (int(r["annulus"]), float(r["r_in_px"]) * PX, float(r["r_out_px"]) * PX)
+                score.setdefault(k, {}).setdefault(int(r["filter_px"]), []).append(float(r["score"]))
+    full = max(len(v) for v in score.values())
+    fig, ax = plt.subplots(figsize=(3.5, 2.9), layout="constrained")
+    num = {}
+    for (k, a, b), c, m in zip(sorted(q for q in score if len(score[q]) == full), plt.get_cmap("viridis")(np.linspace(0, 0.85, 4)), "osD^"):
+        w = np.array(sorted(x for x in score[(k, a, b)] if x > 0))
+        v = [np.array(score[(k, a, b)][x]) for x in w]
+        ax.errorbar(w, [np.median(x) for x in v], [np.std(x, ddof=1) / np.sqrt(len(x)) for x in v], color=c, marker=m, ms=4, lw=1.2,
+                    capsize=2, label=f"{a:.1f}–{b:.1f}″")
+        num[f"annulus{k}"] = {int(x): float(np.median(y)) for x, y in score[(k, a, b)].items()}
+    ax.axvline(63, color="0.4", lw=1, ls=":", label="Widest Searched")
+    ax.set(xlabel="High-Pass Filter Width (px)", ylabel="Injected S/N", ylim=(0, None))
+    ax.grid(alpha=0.25, lw=0.5)
+    fig.legend(loc="outside lower center", ncols=3)
+    fig.savefig(os.path.join(out, "fig_filter.png"), dpi=300)
+    plt.close(fig)
+    return num
+
+
 def main(argv: List[str]) -> int:
     """Run the command.
 
@@ -584,8 +627,9 @@ def main(argv: List[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("root")
     ap.add_argument("--out")
-    ap.add_argument("--only", nargs="+", choices=("calibration", "sequence", "psf", "strip", "contrast", "tpe"))
+    ap.add_argument("--only", nargs="+", choices=("calibration", "sequence", "psf", "strip", "contrast", "tpe", "filter"))
     ap.add_argument("--tpe-run")
+    ap.add_argument("--filter-sweep")
     a = ap.parse_args(argv)
     red = os.path.join(a.root, "reduction", "Merak_UT20261225_wide")
     out = a.out or os.path.join(red, "figures")
@@ -599,7 +643,9 @@ def main(argv: List[str]) -> int:
             "strip": lambda: fig_strip(red, out), "contrast": lambda: contrast(red, out)}
     if a.tpe_run:
         todo["tpe"] = lambda: fig_tpe(a.tpe_run, out)
-    for name in a.only or [k for k in todo if k != "tpe"]:
+    if a.filter_sweep:
+        todo["filter"] = lambda: fig_filter(a.filter_sweep, out)
+    for name in a.only or [k for k in todo if k not in ("tpe", "filter")]:
         r = todo[name]()
         if r:
             num[name] = r
