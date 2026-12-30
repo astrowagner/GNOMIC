@@ -21,6 +21,8 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import numpy as np
 from scipy import ndimage
 
+from .background import destripe
+
 STEP = 2          # the map is kept at every STEP-th pixel
 BIG, SMALL = 30.0, 7.0
 MIN_PAIRS = 12    # the rms of 12 differences is good to 20%
@@ -67,8 +69,9 @@ def _pair_block(args) -> Tuple[np.ndarray, np.ndarray]:
     Parameters
     ----------
     args : tuple
-        ``(stack_path, shape, masked_path, pairs, stars, rad)``: coadd memmap and shape, the boolean map of pixels never
-        used, the pairs, the star images of the coadds in them and the star mask's radius, pixels.
+        ``(stack_path, shape, masked_path, pairs, stars, rad, quads_path)``: coadd memmap and shape, the boolean map of pixels never
+        used, the pairs, the star images of the coadds in them, the star mask's radius, pixels, and the quadrant map with which
+        detector rows are destriped, or "".
 
     Returns
     -------
@@ -77,7 +80,8 @@ def _pair_block(args) -> Tuple[np.ndarray, np.ndarray]:
     nn : ndarray of int32
         Pairs that measured it.
     """
-    stack_path, shape, masked_path, pairs, stars, rad = args
+    stack_path, shape, masked_path, pairs, stars, rad, quads_path = args
+    quads = np.load(quads_path) if quads_path else None
     mm = np.memmap(stack_path, np.float32, "r", shape=tuple(shape))
     base = np.load(masked_path)
     yy, xx = np.mgrid[:shape[1], :shape[2]]
@@ -91,6 +95,8 @@ def _pair_block(args) -> Tuple[np.ndarray, np.ndarray]:
         m = base | near
         d = mm[i].astype(np.float32) - mm[j]
         g = (~m).astype(np.float32)
+        if quads is not None:
+            d = destripe(d, m, quads, None, "y", 100)
         d = np.where(m, 0, d - np.median(d[~m]))
         d = (d - ndimage.gaussian_filter(d, BIG) / np.maximum(ndimage.gaussian_filter(g, BIG), 0.05)) * g
         w = ndimage.gaussian_filter(g, SMALL)
@@ -125,7 +131,7 @@ def build(stack_path: str, shape: Sequence[int], t_s: np.ndarray, stars: Sequenc
         Lit field (``background.lit_field``).
     st : dict
         Settings ``unstable_ratio``, ``unstable_grow``, ``unstable_edge``, ``unstable_pairs``, ``unstable_star_r``,
-        ``cut_field_margin``, ``bg_exclude_y``
+        ``cut_field_margin``, ``bg_exclude_y``, ``destripe_axes`` (with "y" the differences are destriped as the coadds are)
         and ``workers``.
     work : str
         Work folder.
@@ -158,11 +164,13 @@ def build(stack_path: str, shape: Sequence[int], t_s: np.ndarray, stars: Sequenc
         raise RuntimeError(f"unstable areas: only {len(pairs)} pairs of opposite nods; set unstable_ratio to null")
     mpath = os.path.join(work, "unstable_input.npy")
     np.save(mpath, masked)
+    qpath = os.path.join(work, "quads.npy")
+    qpath = qpath if "y" in (st.get("destripe_axes") or "") and os.path.exists(qpath) else ""
     nw = max(1, min(int(st["workers"]), len(pairs) // 4))
     blocks = [pairs[k::nw] for k in range(nw)]
     ctx = mp.get_context("spawn")
     with ProcessPoolExecutor(max_workers=nw, mp_context=ctx) as ex:
-        res = list(ex.map(_pair_block, [(stack_path, tuple(shape), mpath, b, {q: stars[q] for p in b for q in p}, rad)
+        res = list(ex.map(_pair_block, [(stack_path, tuple(shape), mpath, b, {q: stars[q] for p in b for q in p}, rad, qpath)
                                         for b in blocks]))
     ss, nn = sum(r[0] for r in res), sum(r[1] for r in res)
     ok = nn >= MIN_PAIRS
