@@ -15,8 +15,10 @@
 #   WORKERS  worker processes, default 8
 #
 # The settings are those of run_merak_ut20261225.sh. The mask differs: without the files of other nights and stars it has
-# no HOT flag, and no response flags behind the field stops or within 32 px of their edges. Needs the gnomic environment
-# (source ~/venvs/gnomic/bin/activate). Raw data are only read, and nothing is deleted.
+# no HOT flag, and no response flags behind the field stops or within 32 px of their edges; every pixel with a dark above
+# 7000 ADU is masked instead (of 339,000 such pixels in the lit field, one responds normally). Needs the gnomic environment
+# (source ~/venvs/gnomic/bin/activate). GNOMIC_STATS_FROM, when set, is the work folder of an earlier calib step, to save
+# reading its files again. Raw data are only read, and nothing is deleted.
 set -euo pipefail
 usage() { echo "usage: $0 ROOT [check|calib|reduce|wide|tpe] [WORKERS]" >&2; exit 2; }
 [[ $# -ge 1 && -d "$1" ]] || usage
@@ -69,7 +71,7 @@ if [[ "${WHAT}" == calib ]]; then
     python3 "${CODE:?}/make_badpix_mask.py" --tag UT20261225 --workers "${WORKERS}" --data-root "${ROOT:?}" --out "${CAL:?}" \
       --darks "folder=${DARKS},kind=,ut=20261225,files=1935-2334" \
       --sky "folder=${MERAK},kind=,ut=20261225,files=600-699" \
-      --low-resp 0.7 --high-resp 1.4
+      --low-resp 0.7 --high-resp 1.4 --stuck-adu 7000 ${GNOMIC_STATS_FROM:+--stats-from "${GNOMIC_STATS_FROM}"}
   fi
 fi
 if [[ "${WHAT}" == reduce ]]; then

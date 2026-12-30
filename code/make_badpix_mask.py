@@ -21,7 +21,7 @@ LOW_RESP and HIGH_RESP: the sky is the per-pixel ``--sky-percentile`` (default 2
 files' mean frames, which leaves out a star that covers a pixel in fewer than 80% of them. The
 response is judged only inside the lit field, ``--lit-margin`` px back from its edge, where the
 sky is below ``--sky-sat-adu`` (``badpix.lit_field``). ``--open-sky`` (optional) are files without field
-stops, for the response where ``--sky`` cannot judge it. ``--outside`` (optional) is an earlier
+stops, for the response where ``--sky`` cannot judge it. ``--stuck-adu`` (optional) masks every pixel with a higher dark. ``--outside`` (optional) is an earlier
 DETECTOR_XY mask whose flags are kept outside the region that the darks cover. The flags and thresholds are in ``gnomic_reduce.badpix``.
 
 Outputs (in ``--out``, default ``<out root>/calib_<tag>``)
@@ -291,6 +291,7 @@ def main(argv: List[str]) -> int:
     ap.add_argument("--high-dark-rule", choices=("headroom", "fixed"), default="headroom",
                     help="headroom: flag where dark + --headroom x local sky signal reaches --full-scale-adu")
     ap.add_argument("--headroom", type=float, default=1.5, help="sky signal multiple that must fit under full scale")
+    ap.add_argument("--stuck-adu", type=float, help="HIGH_DARK also wherever the dark is above this, ADU (default: rule not used)")
     ap.add_argument("--full-scale-adu", type=float, default=16382.5, help="top of the ADC range")
     ap.add_argument("--hot-rate", type=float, default=3e4)
     ap.add_argument("--lit-frac", type=float, default=0.5,
@@ -340,7 +341,7 @@ def main(argv: List[str]) -> int:
                            sky_sat_adu=a.sky_sat_adu,
                            headroom=a.headroom if a.high_dark_rule == "headroom" else None,
                            full_scale_adu=a.full_scale_adu, low_resp=a.low_resp, high_resp=a.high_resp,
-                           open_sky=open_sky)
+                           open_sky=open_sky, stuck_adu=a.stuck_adu)
     hd = res["thresholds"]["HIGH_DARK"]
     if hd["rule"] == "headroom":
         log(f"HIGH_DARK by headroom (dark + {hd['headroom']} x sky signal >= {hd['full_scale_adu']} ADU) where the "
@@ -348,6 +349,8 @@ def main(argv: List[str]) -> int:
             f"ADU elsewhere: {hd['pct_flagged']:.2f}% flagged (the fixed cut alone: {hd['pct_fixed_rule_would_flag']:.2f}%)")
     else:
         log(f"HIGH_DARK by the fixed cut, dark > {hd['adu']:.0f} ADU")
+    if a.stuck_adu is not None:
+        log(f"HIGH_DARK also above {a.stuck_adu:.0f} ADU everywhere: {hd['n_stuck_only']} pixels more")
     if res["lit"] is not None:
         log(f"response flags judged on {100 * res['lit'].mean():.1f}% of the detector (lit, unsaturated, "
             f"{a.lit_margin:.0f} px from the field's edge)")
@@ -371,6 +374,7 @@ def main(argv: List[str]) -> int:
         h["HDARKRUL"] = (a.high_dark_rule, "HIGH_DARK rule: headroom or fixed")
         h["HEADROOM"] = (a.headroom, "HIGH_DARK: sky signal multiple under full scale")
         h["FULLSCAL"] = (a.full_scale_adu, "HIGH_DARK: top of the ADC range, ADU")
+        h["STUCKADU"] = (a.stuck_adu or 0, "HIGH_DARK: also above this dark, ADU (0 = not used)")
         h["HOTRATE"] = a.hot_rate
         h["SKYPCT"] = (a.sky_percentile, "sky percentile (response flags)")
         h["MAXFRAME"] = (a.max_frames or 0, "frames read per file (0 = all)")
