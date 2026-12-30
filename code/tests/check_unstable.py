@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 def main() -> None:
     """Run the check."""
     from gnomic_reduce.config import load_settings
-    from gnomic_reduce.unstable import build, mask_cuts
+    from gnomic_reduce.unstable import add_boxes, build, mask_cuts
     rng = np.random.default_rng(2)
     n, ny, nx = 120, 400, 600
     st = load_settings(None, {"n_stars": 1, "unstable_ratio": 2.5, "unstable_pairs": 100, "unstable_star_r": 60.0, "bg_exclude_y": None, "workers": 2})
@@ -52,6 +52,11 @@ def main() -> None:
         cube = np.ones((1, 200, 200), np.float32)
         mask_cuts(cube, [(-50, -80)], [(50.0, 20.0)], hot, 0.0)      # hangs over the frame's corner
         assert not np.isnan(cube[0][:80]).any()
+        both = np.load(add_boxes(os.path.join(tmp, "unstable.npy"), [[500, 900, 300, 320], [-5, 10, 0, 4]], (n, ny, nx), tmp, log=str))
+        want = hot.copy()
+        want[300:320, 500:] = want[0:4, 0:10] = True
+        assert np.array_equal(both, want)
+        assert np.load(add_boxes("", [[1, 3, 2, 4]], (n, ny, nx), tmp, log=str)).sum() == 4
     print("ALL OK")
 
 

@@ -118,6 +118,8 @@ GNOMIC_DEFAULTS: Dict[str, Any] = {
     "unstable_edge": 25.0,      # ... with everything within this many pixels of the unlit detector (cut_field_margin counts)
     "unstable_pairs": 250,      # ... measured from this many pairs of opposite nods
     "unstable_star_r": 130.0,   # ... not measured within this many pixels of a star
+    "mask_boxes": None,         # detector regions [[x0, x1, y0, y1], ...] set to NaN with the unstable areas (frame pixels, ends
+                                # excluded): for areas whose signal varies over more than the map's 30 px, as beside a field stop
     "pre_corr_thresh_1": 0.90,  # pre-clean thresholds (reduce_nomic's are 0.99, 1.05 and 0.95)
     "pre_noise_thresh_1": 1.5,
     "pre_peak_thresh_1": 0.7,

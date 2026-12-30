@@ -527,6 +527,8 @@ def run(st: Dict, resume: bool = False, stop_after: Optional[str] = None, redo_f
         litp = os.path.join(work, "lit_field.npy")
         hot = unstable.build(stack_path, shape, np.array([r["t_mid_s"] for r in rows]), found, why, cal["bad"],
                              np.load(litp) if os.path.exists(litp) else None, st, work, log)
+    if st.get("mask_boxes"):
+        hot = unstable.add_boxes(hot, st["mask_boxes"], shape, work, log)
     for k, side in enumerate(st["sides"][:int(st["n_stars"])]):
         log(f"products: {side}: {len(uses[k])} coadds with a good image, background and angle")
         for cn, (label, ii) in enumerate(nod_groups(side, uses[k], [f[k][0] if len(f) > k else np.nan for f in found],

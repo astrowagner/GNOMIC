@@ -185,6 +185,36 @@ def build(stack_path: str, shape: Sequence[int], t_s: np.ndarray, stars: Sequenc
     return path
 
 
+def add_boxes(path: str, boxes: Sequence[Sequence[int]], shape: Sequence[int], work: str, log=print) -> str:
+    """Add rectangular detector regions to the map of unstable areas.
+
+    Parameters
+    ----------
+    path : str
+        Map of ``build``; "" starts from an empty one.
+    boxes : sequence of (int, int, int, int)
+        Regions (x0, x1, y0, y1), frame pixels, ends excluded.
+    shape : sequence of int
+        Shape of the coadd stack (n, ny, nx).
+    work : str
+        Work folder.
+    log : callable, default print
+        Progress output.
+
+    Returns
+    -------
+    path : str
+        ``<work>/unstable_boxes.npy``, a boolean map of shape (ny, nx), True where unstable or in a box.
+    """
+    hot = np.load(path) if path else np.zeros((int(shape[1]), int(shape[2])), bool)
+    for x0, x1, y0, y1 in boxes:
+        hot[max(int(y0), 0):max(int(y1), 0), max(int(x0), 0):max(int(x1), 0)] = True
+    out = os.path.join(work, "unstable_boxes.npy")
+    np.save(out, hot)
+    log(f"unstable areas: {len(boxes)} regions added (mask_boxes)")
+    return out
+
+
 def mask_cuts(cube: np.ndarray, cut0: Sequence[Sequence[int]], xy: Sequence[Sequence[float]], hot: np.ndarray, keep_r: float) -> np.ndarray:
     """Set the unstable areas of a block of cuts to NaN.
 
