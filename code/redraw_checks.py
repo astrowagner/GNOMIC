@@ -49,7 +49,7 @@ def main() -> None:
     dark, noise = (fits.getdata(os.path.join(cal, f"gnomic_{k}_{tag}.fits")).astype(float) for k in ("master_dark", "noise"))
     bits = fits.getdata(os.path.join(cal, f"gnomic_badpix_{tag}.fits")).astype("u2")
     with open(os.path.join(cal, f"badpix_counts_{tag}.csv"), newline="") as fh:
-        counts = [{k: v if k == "flag" else float(v) for k, v in r.items()} for r in csv.DictReader(fh)]
+        counts = [{k: v if k == "flag" else float(v or "nan") for k, v in r.items()} for r in csv.DictReader(fh)]
     figure(os.path.join(out, "check_calibration.png"), dark, noise, bits, counts, tag)
 
 
