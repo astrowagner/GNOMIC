@@ -44,6 +44,12 @@ def main():
     assert false.sum() <= 2, f"{false.sum()} closed images flagged"
     assert (got & ~planted & guard).sum() >= 22, "the guard images are kept"
     assert all(w[0] == "ok" for w in aperture_good(stars, st, None)[1]), "without times the test must not run"
+    # a pointing that jumps by 13 px between visits gives several main positions for one nod, which must not cost good images
+    jump = [[(q[0][0] + (13 if (i // 64) % 4 == 0 else 0),) + tuple(q[0][1:])] for i, q in enumerate(stars)]
+    st15 = dict(st, nod_tol=8.0)
+    why2, mains2 = aperture_good(jump, st15, None, t)[1:]
+    got2 = np.array([w[0] == "loop" for w in why2])
+    assert len(mains2[0]) >= 3 and (got2 & ~planted & ~guard).sum() <= 2, (mains2, (got2 & ~planted & ~guard).sum())
     assert open_loop([], [], [], [], st).size == 0 and not open_loop([0.0], [1.0], [1.0], [5.0], st)[0]
     print("ALL OK")
 

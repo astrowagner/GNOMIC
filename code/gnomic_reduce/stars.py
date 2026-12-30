@@ -445,8 +445,15 @@ def aperture_good(stars: Sequence[List], st: Dict, split_y: float = None,
             if why[i][k] == "ok" and not any(np.hypot(*(pos[i] - c)) <= float(st["pos_tol"]) for c, _ in main):
                 why[i][k] = "position"
         if t_s is not None and st.get("loop_peak_min") and main:
-            near = {i: int(np.argmin([np.hypot(*(pos[i] - c)) for c, _ in main])) for i in sharp if why[i][k] == "ok"}
-            for j in range(len(main)):
+            # main positions within 2 pos_tol of each other are one nod position whose pointing changed during the sequence
+            group = list(range(len(main)))
+            for a in range(len(main)):
+                for b in range(a):
+                    if np.hypot(*(main[a][0] - main[b][0])) <= 2 * float(st["pos_tol"]):
+                        old, new = group[a], group[b]
+                        group = [new if g == old else g for g in group]
+            near = {i: group[int(np.argmin([np.hypot(*(pos[i] - c)) for c, _ in main]))] for i in sharp if why[i][k] == "ok"}
+            for j in sorted(set(group)):
                 ii = [i for i in sorted(near) if near[i] == j]
                 for i, b in zip(ii, open_loop([t_s[i] for i in ii], [pos[i][0] for i in ii], [pos[i][1] for i in ii],
                                               [stars[i][k][3] for i in ii], st)):
