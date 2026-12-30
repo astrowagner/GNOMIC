@@ -107,6 +107,8 @@ GNOMIC_DEFAULTS: Dict[str, Any] = {
                                 # over the aperture's own lit field; "" = each X column over the whole quadrant, as before 2026-12-30.
                                 # At the PSF's scale the noise lies along the Y rows (noise_lab.py on Merak, UT 2026-12-25: 0.066
                                 # to 0.035 ADU per 40 s bin); the X columns gain 2% and are short, so they take light from companions
+    "flatten_degree": 3,        # ... after subtracting a polynomial surface of this degree from each quadrant, so that zeroing the
+                                # rows makes no step where quadrants meet; 0 = none
     "destripe_star_r": 120.0,   # ... leaving out this radius around the stars and their places in the background coadds, px
     "destripe_min_px": 100,     # ... and columns or rows with fewer pixels than this
     "fixpix": True,             # fill bad pixels with reduce_nomic's FixPix

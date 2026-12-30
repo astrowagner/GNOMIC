@@ -13,7 +13,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from gnomic_reduce.background import clipped_mean, destripe, linear_background, subtract_one  # noqa: E402
+from gnomic_reduce.background import clipped_mean, destripe, flatten_quadrants, match_quadrants, linear_background, subtract_one  # noqa: E402
 from gnomic_reduce.config import load_settings                                  # noqa: E402
 
 
@@ -58,6 +58,18 @@ def main():
     assert np.nanmax(np.abs((stack[70] - bg))[far]) < 0.02, np.nanmax(np.abs((stack[70] - bg))[far])
     sub, _ = subtract_one(70, js, stars, st, stack, None, quads, None, 0, bg, lit=np.ones((ny, nx), bool))
     assert np.nanmax(np.abs(sub[far])) < 0.05
+    # a sloping background: rows alone leave a step at the quadrant boundary, the surface and the match take it out
+    tilt = (0.01 * xx + 3e-5 * (xx - 200) * (yy - 300)).astype(np.float32)
+    allpx = np.ones((ny, nx), bool)
+    only = destripe(noise + rows.astype(np.float32) + tilt, none, quads, allpx, "y")
+    full = match_quadrants(destripe(flatten_quadrants(noise + rows.astype(np.float32) + tilt, none, quads, allpx), none, quads, allpx, "y"), none, quads, allpx)
+    jump = [abs(np.mean(z[:, 300:340]) - np.mean(z[:, 260:300])) for z in (only, full)]
+    print(f"step at the quadrant boundary: rows alone {jump[0]:.2f}, with the surface and the match {jump[1]:.3f}")
+    assert jump[0] > 1 and jump[1] < 0.05 and np.std(full - noise) < 0.15, (jump, np.std(full - noise))
+    c2 = np.zeros((ny, nx), np.float32) + comp.astype(np.float32)
+    k2 = flatten_quadrants(noise + c2, none, quads, allpx) - flatten_quadrants(noise.copy(), none, quads, allpx)
+    print(f"light of a companion lost to the surface: {100 * (1 - k2[d].sum() / comp[d].sum()):.1f}%")
+    assert 1 - k2[d].sum() / comp[d].sum() < 0.12
     v = rng.normal(0, 1, (33, 20000)).astype(np.float32)
     v[3] += 200
     c, m = clipped_mean(v, 4.0), clipped_mean(v, 0)

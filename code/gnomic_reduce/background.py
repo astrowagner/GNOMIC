@@ -606,6 +606,111 @@ def destripe(img: np.ndarray, exclude: np.ndarray, quads: np.ndarray, use: Optio
     return img
 
 
+def _blocks(v: np.ndarray, size: int) -> Tuple[np.ndarray, np.ndarray]:
+    """Median and number of finite values in square blocks of ``size`` px; a last partial row or column of blocks is left out."""
+    ny, nx = v.shape[0] // size, v.shape[1] // size
+    z = v[:ny * size, :nx * size].reshape(ny, size, nx, size).transpose(0, 2, 1, 3).reshape(ny, nx, -1)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        return np.nanmedian(z, axis=2), np.isfinite(z).sum(axis=2)
+
+
+def flatten_quadrants(img: np.ndarray, exclude: np.ndarray, quads: np.ndarray, use: np.ndarray, degree: int = 3, size: int = 16) -> np.ndarray:
+    """Subtract a smooth surface from each quadrant.
+
+    ``destripe`` sets every row's median to zero in each quadrant by itself, so a slope left in the background becomes a step where
+    two quadrants meet, which ADI turns into an arc. This takes the slope out first.
+
+    Parameters
+    ----------
+    img : ndarray, shape (ny, nx)
+        Background-subtracted coadd, NaN at bad pixels. Changed in place.
+    exclude : ndarray of bool, shape (ny, nx)
+        Pixels left out of the fit (star images).
+    quads : ndarray of int, shape (ny, nx)
+        Readout quadrant of each pixel.
+    use : ndarray of bool, shape (ny, nx)
+        Pixels the fit may use. Only quadrants that hold some are changed.
+    degree : int, default 3
+        Largest total degree of the polynomial in X and Y. Along an axis with n blocks it is at most n // 4.
+    size : int, default 16
+        Side of the blocks whose medians are fitted, px.
+
+    Returns
+    -------
+    img : ndarray
+        The same array. A quadrant with fewer than 3 blocks per coefficient keeps its values.
+    """
+    for q in np.unique(quads[use]):
+        inq = quads == q
+        good = inq & use
+        ys, xs = np.nonzero(good.any(axis=1))[0], np.nonzero(good.any(axis=0))[0]
+        sl = (slice(ys[0], ys[-1] + 1), slice(xs[0], xs[-1] + 1))
+        med, n = _blocks(np.where(good[sl] & ~exclude[sl], img[sl], np.nan), size)
+        ok = (n >= 0.25 * size * size) & np.isfinite(med)
+        by, bx = np.nonzero(ok)
+        if not by.size:
+            continue
+        lim = [min(degree, (np.ptp(b) + 1) // 4) for b in (bx, by)]
+        terms = [(a, b) for a in range(lim[0] + 1) for b in range(lim[1] + 1) if a + b <= degree]
+        if by.size < 3 * len(terms):
+            continue
+        h, w = sl[0].stop - sl[0].start, sl[1].stop - sl[1].start
+        u, v = (np.arange(w) - w / 2) / (w / 2), (np.arange(h) - h / 2) / (h / 2)
+        cu, cv = (bx * size + (size - 1) / 2 - w / 2) / (w / 2), (by * size + (size - 1) / 2 - h / 2) / (h / 2)
+        A, z = np.stack([cu ** a * cv ** b for a, b in terms], 1), med[ok].astype(float)
+        keep = np.ones(z.size, bool)
+        for _ in range(3):
+            c = np.linalg.lstsq(A[keep], z[keep], rcond=None)[0]
+            r = z - A @ c
+            s = 1.4826 * np.median(np.abs(r[keep]))
+            keep = np.abs(r) <= 3 * s if s > 0 else keep
+        surface = sum(k * np.outer(v ** b, u ** a) for k, (a, b) in zip(c, terms))
+        img[sl] -= np.where(inq[sl], surface, 0.0).astype(img.dtype)
+    return img
+
+
+def match_quadrants(img: np.ndarray, exclude: np.ndarray, quads: np.ndarray, use: np.ndarray, width: int = 60, smooth: int = 81) -> np.ndarray:
+    """Take out the step in level where two quadrants meet side by side.
+
+    Parameters
+    ----------
+    img : ndarray, shape (ny, nx)
+        Coadd after ``destripe``, NaN at bad pixels. Changed in place.
+    exclude, quads, use
+        As for ``flatten_quadrants``.
+    width : int, default 60
+        Columns on each side of the boundary whose medians are compared, px.
+    smooth : int, default 81
+        The step is averaged over this many rows.
+
+    Returns
+    -------
+    img : ndarray
+        The same array, half the step added on one side and subtracted on the other. Rows with fewer than 10 good pixels on either side
+        take the average of their neighbors.
+    """
+    top = quads[np.argmax(use.any(axis=1))]
+    edges = np.nonzero(np.diff(top))[0] + 1
+    if edges.size != 1 or not width < edges[0] < img.shape[1] - width:
+        return img
+    e = int(edges[0])
+    v = np.where(use & ~exclude, img, np.nan)
+    left, right = v[:, e - width:e], v[:, e:e + width]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        step = np.nanmedian(right, axis=1) - np.nanmedian(left, axis=1)
+    ok = np.isfinite(step) & (np.isfinite(left).sum(axis=1) >= 10) & (np.isfinite(right).sum(axis=1) >= 10)
+    if not ok.any():
+        return img
+    box = np.ones(smooth)
+    num, den = np.convolve(np.where(ok, step, 0.0), box, "same"), np.convolve(ok.astype(float), box, "same")
+    half = (np.where(den > 0, num / np.maximum(den, 1), 0.0) / 2).astype(img.dtype)
+    img[:, :e] += half[:, None]
+    img[:, e:] -= half[:, None]
+    return img
+
+
 def cut(img: np.ndarray, x: float, y: float, r: int) -> Tuple[np.ndarray, int, int]:
     """Cut a 2r x 2r square around a position, NaN outside the image.
 
@@ -817,7 +922,11 @@ def subtract_one(i: int, js: Sequence[int], stars: Sequence[List], st: Dict, sta
             if lit is not None:
                 use = use & lit
             wide = disk_mask(shape, centers + others, max(rad, float(st["destripe_star_r"])))
+            if int(st.get("flatten_degree") or 0) > 0:
+                flatten_quadrants(sub, wide, quads, use, int(st["flatten_degree"]))
             destripe(sub, wide, quads, use, axes, int(st["destripe_min_px"]))
+            if "y" in axes:
+                match_quadrants(sub, wide, quads, use)
         else:
             destripe(sub, excl, quads)
     v = sub[~excl]
