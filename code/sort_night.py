@@ -7,6 +7,11 @@ Each file goes, by its header, to one of these folders inside the data folder:
 - ``Pupils_<night>``: NOMIC filter wheel 1 at the pupil-imaging lens;
 - ``<target>_<night>/raw``: everything else, by OBJNAME, with its backgrounds and skies.
 
+With ``--by-pointing`` the target is the star of ``STARS`` nearest to LBT_RA and LBT_DEC, whatever OBJNAME says, and
+these files are proposed for ``SKY_<night>``: those with another exposure time or frame period than most of the target's files,
+and those more than ``SKY_ARCSEC`` from the target's median position. Sky files taken with the science exposure at the
+star's coordinates cannot be told from the headers: read the listing, and name them with ``--assign``.
+
 Without ``--move`` nothing is moved: the files are read, checked and listed, and two tables are
 written. With it, files are renamed within the volume, so their contents and times do not change.
 A file is never overwritten, and every move is written to a log first, which ``--undo`` reverses.
@@ -14,7 +19,7 @@ A file is never overwritten, and every move is written to a log first, which ``-
 Usage
 -----
     python3 sort_night.py SOURCE [--night UT20261225] [--data DIR] [--tables DIR]
-                          [--assign FIRST-LAST=FOLDER ...] [--move]
+                          [--by-pointing] [--assign FIRST-LAST=FOLDER ...] [--move]
     python3 sort_night.py --undo MOVES.csv [--move]
 
 ``SOURCE`` is searched with its subfolders for ``GNOMIC_*.fits`` and ``.fits.gz``. ``--night`` defaults to
@@ -31,9 +36,12 @@ import datetime
 import fcntl
 import gzip
 import itertools
+import math
 import os
 import re
+import statistics
 import sys
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -43,9 +51,19 @@ NAME = re.compile(r"GNOMIC_.*?(\d+)\.fits(\.gz)?$")
 COLUMNS = (("object", "OBJNAME"), ("wheel1", "NOMICFW1"), ("wheel2", "NOMICFW2"), ("exptime", "EXPTIME"), ("period", "FRAMETIM"),
            ("frames", "NFRAMES"), ("coadd", "GCOADD"), ("saved", "NAXIS3"), ("nx", "NAXIS1"), ("ny", "NAXIS2"),
            ("lost", "GSTRLOST"), ("ra", "LBT_RA"), ("dec", "LBT_DEC"), ("on_source", "ONSOURCE"), ("ao_sx", "LSTATUS"),
-           ("ao_dx", "RSTATUS"), ("nod_sx", "NOD_SX"), ("nod_dx", "NOD_DX"), ("temperature", "GNOMIC_T"))
+           ("ao_dx", "RSTATUS"), ("nod_sx", "NOD_SX"), ("nod_dx", "NOD_DX"), ("temperature", "GNOMIC_T"),
+           ("gain", "PIXGAIN"))
 #: A new group starts where one of these changes.
-GROUP = ("folder", "object", "wheel1", "wheel2", "exptime", "period", "coadd", "nx", "ny")
+GROUP = ("folder", "object", "wheel1", "wheel2", "exptime", "period", "coadd", "nx", "ny", "gain", "block")
+#: A new block starts after a pause between the starts of two files that is this much longer than usual, s.
+PAUSE_S = 20.0
+#: ICRS positions (RA, Dec, deg; epoch 2027.0) of the stars that ``--by-pointing`` knows.
+STARS = {"Procyon": (114.82012, 5.21721), "Alcor": (201.30798, 54.98784), "Merak": (165.46142, 56.38268),
+         "EpsEri": (53.22527, -9.45811), "TauCeti": (26.00359, -15.93107), "Castor": (113.64778, 31.88719)}
+#: Farthest a pointing may be from its star, deg.
+STAR_DEG = 0.1
+#: Distance from the target's median position beyond which a file is proposed as sky, arcsec (a nod moves the star by about 5).
+SKY_ARCSEC = 10.0
 
 
 def read_header(fh) -> Dict[str, str]:
@@ -155,13 +173,108 @@ def inspect(path: str) -> Dict:
     return row
 
 
+def degrees(ra: str, dec: str) -> Optional[Tuple[float, float]]:
+    """Convert LBT_RA and LBT_DEC to degrees.
+
+    Parameters
+    ----------
+    ra, dec : str
+        Sexagesimal (RA in hours), or decimal (RA in hours up to 24, in degrees above).
+
+    Returns
+    -------
+    coords : tuple of float or None
+        RA and Dec, deg; None when either is missing or not a number.
+    """
+    def number(v: str) -> float:
+        """Sexagesimal or decimal text to a number."""
+        parts = [float(p) for p in re.split(r"[:\s]+", v.strip().lstrip("+-"))]
+        return (-1.0 if v.strip().startswith("-") else 1.0) * sum(p / 60 ** k for k, p in enumerate(parts))
+    try:
+        r, d = number(ra), number(dec)
+    except ValueError:
+        return None
+    if not (math.isfinite(r) and math.isfinite(d)):
+        return None
+    return (r * 15.0 if r <= 24.0 else r), d
+
+
+def separation(a: Tuple[float, float], b: Tuple[float, float]) -> float:
+    """Angle between two nearby positions.
+
+    Parameters
+    ----------
+    a, b : tuple of float
+        RA and Dec, deg.
+
+    Returns
+    -------
+    sep : float
+        Separation, deg.
+    """
+    p, q = math.radians(a[1]), math.radians(b[1])
+    h = math.sin((q - p) / 2) ** 2 + math.cos(p) * math.cos(q) * math.sin(math.radians(b[0] - a[0]) / 2) ** 2
+    return math.degrees(2 * math.asin(min(1.0, math.sqrt(h))))
+
+
+def by_pointing(rows: Sequence[Dict]) -> None:
+    """Name each file's target from the telescope's position and mark likely sky files.
+
+    Parameters
+    ----------
+    rows : sequence of dict
+        From ``inspect``. ``target`` (empty when no star of ``STARS`` is within ``STAR_DEG``), ``offset_arcsec`` from the
+        target's median position and ``sky`` (why the file is proposed as sky, else empty) are added to each.
+    """
+    for r in rows:
+        c = degrees(r["ra"], r["dec"])
+        near = min(((separation(c, s), n) for n, s in STARS.items()), default=None) if c else None
+        r.update(target=near[1] if near and near[0] <= STAR_DEG else "", offset_arcsec="", sky="")
+    for name in {r["target"] for r in rows} - {""}:
+        mine = [r for r in rows if r["target"] == name and not r["problem"]]
+        if not mine:
+            continue
+        usual = Counter((r["exptime"], r["period"]) for r in mine).most_common(1)[0][0]
+        pos = [degrees(r["ra"], r["dec"]) for r in mine if (r["exptime"], r["period"]) == usual]
+        mid = (statistics.median(p[0] for p in pos), statistics.median(p[1] for p in pos))
+        for r in mine:
+            off = 3600 * separation(degrees(r["ra"], r["dec"]), mid)
+            r["offset_arcsec"] = f"{off:.1f}"
+            r["sky"] = "exposure" if (r["exptime"], r["period"]) != usual else "offset" if off > SKY_ARCSEC else ""
+
+
+def number_blocks(rows: Sequence[Dict]) -> None:
+    """Number the stretches of files taken without a pause.
+
+    Parameters
+    ----------
+    rows : sequence of dict
+        Files in order; ``block`` (from 1) is added to each. A file without DATE-OBS stays in the block before it.
+    """
+    def seconds(r: Dict) -> Optional[float]:
+        """DATE-OBS as a time in s, or None."""
+        try:
+            return datetime.datetime.fromisoformat(r["ut"][:19]).timestamp()
+        except ValueError:
+            return None
+    t = [seconds(r) for r in rows]
+    steps = [b - a for a, b in zip(t, t[1:]) if a is not None and b is not None]
+    limit = (statistics.median(steps) if steps else 0.0) + PAUSE_S
+    n, last = 1, None
+    for r, s in zip(rows, t):
+        if s is not None and last is not None and s - last > limit:
+            n += 1
+        last = s if s is not None else last
+        r["block"] = n
+
+
 def folder_for(row: Dict, night: str, assign: Sequence[Tuple[int, int, str]]) -> str:
     """Folder of a file, relative to the data folder.
 
     Parameters
     ----------
     row : dict
-        From ``inspect``.
+        From ``inspect``, with ``target`` and ``sky`` after ``by_pointing``.
     night : str
         Such as ``UT20261225``.
     assign : sequence of (int, int, str)
@@ -179,7 +292,9 @@ def folder_for(row: Dict, night: str, assign: Sequence[Tuple[int, int, str]]) ->
         return f"Darks_{night}"
     if "pupil" in row["wheel1"].lower():
         return f"Pupils_{night}"
-    target = re.sub(r"[^A-Za-z0-9+-]", "", row["object"])
+    if row.get("sky"):
+        return f"SKY_{night}"
+    target = row["target"] if "target" in row else re.sub(r"[^A-Za-z0-9+-]", "", row["object"])
     return f"{target}_{night}/raw" if target else ""
 
 
@@ -212,13 +327,14 @@ def groups(rows: Sequence[Dict]) -> List[Dict]:
     -------
     out : list of dict
         First and last file and UT, the count, the columns of ``GROUP`` and the number of files with
-        lost frames.
+        lost frames and with both AO loops running when they began.
     """
     out = []
     for key, g in itertools.groupby(rows, key=lambda r: tuple(r[c] for c in GROUP)):
         g = list(g)
         out.append(dict(first=g[0]["number"], last=g[-1]["number"], files=len(g), ut_first=g[0]["ut"][11:19], ut_last=g[-1]["ut"][11:19],
-                        **dict(zip(GROUP, key)), files_with_lost_frames=sum(r["lost"] not in ("", "0") for r in g)))
+                        **dict(zip(GROUP, key)), files_with_lost_frames=sum(r["lost"] not in ("", "0") for r in g),
+                        both_loops_running=sum("running" in r["ao_sx"].lower() and "running" in r["ao_dx"].lower() for r in g)))
     return out
 
 
@@ -380,6 +496,7 @@ def main(argv: Sequence[str]) -> int:
     ap.add_argument("--night")
     ap.add_argument("--data")
     ap.add_argument("--tables")
+    ap.add_argument("--by-pointing", action="store_true")
     ap.add_argument("--assign", type=parse_assign, action="append", default=[])
     ap.add_argument("--undo")
     ap.add_argument("--move", action="store_true")
@@ -402,17 +519,21 @@ def main(argv: Sequence[str]) -> int:
     print(f"reading the headers of {len(paths)} files in {src}", flush=True)
     with ThreadPoolExecutor(8) as ex:
         rows = sorted(ex.map(inspect, paths), key=lambda r: (r["number"], r["path"]))
+    number_blocks(rows)
+    if a.by_pointing:
+        by_pointing(rows)
     for r in rows:
         r["folder"] = folder_for(r, night, a.assign)
     os.makedirs(tables, exist_ok=True)
     grp = groups(rows)
     write_table(os.path.join(tables, "files.csv"), rows)
     write_table(os.path.join(tables, "groups.csv"), grp)
-    print(f"\n{'files':>11}  {'n':>4}  {'UT':17}  {'folder':26} {'object':9} {'wheel 1':18} {'wheel 2':17} {'exp ms':>6} {'per ms':>6} {'coadd':>5}  lost")
+    print(f"\n{'files':>11}  {'n':>4}  {'UT':17}  {'folder':26} {'object':9} {'wheel 1':18} {'wheel 2':17} {'exp ms':>6} {'per ms':>6} {'coadd':>5}  {'gain':5} {'block':>5} {'AO on':>5}  lost")
     for g in grp:
         ms = [f"{1e3 * float(g[k]):.2f}" if g[k] else "" for k in ("exptime", "period")]
         print(f"{g['first']:>5}-{g['last']:<5}  {g['files']:>4}  {g['ut_first']}-{g['ut_last']:8}  {g['folder'] or '?':26} {g['object'][:9]:9} {g['wheel1'][:18]:18} "
-              f"{g['wheel2'][:17]:17} {ms[0]:>6} {ms[1]:>6} {g['coadd']:>5}  {g['files_with_lost_frames'] or ''}")
+              f"{g['wheel2'][:17]:17} {ms[0]:>6} {ms[1]:>6} {g['coadd']:>5}  {(g['gain'] or '?')[:5]:5} {g['block']:>5} "
+              f"{g['both_loops_running']:>5}  {g['files_with_lost_frames'] or ''}")
     total = {}
     for r in rows:
         n, b = total.get(r["folder"], (0, 0))

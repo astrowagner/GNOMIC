@@ -134,4 +134,35 @@ assert c==0 and 'nothing moved' in o and tree(G+'/data')==a
 c,o=run('--undo',m,'--move')
 assert c==0 and tree(G+'/data')==b,o
 assert all(os.stat(G+'/data/'+f).st_mtime_ns==s for f,s in st.items())
+
+# --by-pointing: wrong OBJNAME, two stars, skies by exposure, by offset, and by --assign where the headers cannot tell
+N=G+'/data/UT20261231'
+P,A=("'07:39:16.83'","'+05:13:02.0'"),("'13:25:13.91'","'+54:59:16.2'")
+def low(n,t,pos,ms=200,**k):
+    """Write low-gain file n, begun t seconds after 08:00 UT, at a position (RA, Dec) and frame period (ms)."""
+    mk(n,OBJNAME="'HIP25287'",LBT_RA=pos[0],LBT_DEC=pos[1],EXPTIME=str(ms/1e3-1e-4),FRAMETIM=str(ms/1e3),PIXGAIN="'LOW'",
+       LSTATUS="'AORunning'",RSTATUS="'AORunning'",**{'DATE-OBS':f"'2026-12-31T08:{t//60:02d}:{t%60:02d}.000'"},**k)
+for i in range(10): low(i+1,2*i,P)
+low(11,80,P)                                            # sky at the star's position and exposure, after a pause
+low(12,84,P,150)
+low(13,88,("'07:39:18.83'",P[1]))                       # 30 arcsec east
+for i in range(5): low(14+i,300+2*i,A)
+low(19,320,A,NOMICFW2="'Blank+tape'")
+c,o=run(N,'--by-pointing')
+print(o)
+assert c==0 and 'HIP25287_UT20261231' not in o
+assert 'Procyon_UT20261231/raw: 11 files' in o and 'SKY_UT20261231: 2 files' in o and 'Alcor_UT20261231/raw: 5 files' in o,o
+g=[l.split()[0] for l in o.splitlines() if 'LOW' in l]
+assert g==['1-10','11-11','12-12','13-13','14-18','19-19'],g
+b=tree(G+'/data')
+c,o=run(N,'--by-pointing','--assign','11=SKY_UT20261231','--move')
+assert c==0,o
+a=tree(G+'/data')
+assert sum(f.startswith('SKY_UT20261231/') for f in a)==3 and sum(f.startswith('Procyon_UT20261231/raw/') for f in a)==10
+assert sum(f.startswith('Alcor_UT20261231/raw/') for f in a)==5 and sum(f.startswith('Darks_UT20261231/') for f in a)==1 and len(a)==len(b)
+c,o=run('--undo',glob.glob(G+'/reduction/sort_UT20261231/moves_*.csv')[0],'--move')
+assert c==0 and tree(G+'/data')==b,o
+mk(20,LBT_RA="'01:00:00'",LBT_DEC="'+10:00:00'")          # no known star there
+c,o=run(N,'--by-pointing','--move')
+assert c==1 and 'name no target' in o and tree(G+'/data')==sorted(b+['UT20261231/raw/GNOMIC_UT20261225_00020.fits']),o
 print('ALL OK')
