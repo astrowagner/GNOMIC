@@ -8,7 +8,7 @@ Each file goes, by its header, to one of these folders inside the data folder:
 - ``<target>_<night>/raw``: everything else, by OBJNAME, with its backgrounds and skies.
 
 With ``--by-pointing`` the target is the star of ``STARS`` nearest to LBT_RA and LBT_DEC, whatever OBJNAME says, and
-these files are proposed for ``SKY_<night>``: those with another exposure time or frame period than most of the target's files,
+these files are proposed for ``SKY_<night>``: those with ONSOURCE 0 and no star of ``STARS`` nearby,
 and those more than ``SKY_ARCSEC`` from the target's median position. Sky files taken with the science exposure at the
 star's coordinates cannot be told from the headers: read the listing, and name them with ``--assign``.
 
@@ -41,7 +41,6 @@ import os
 import re
 import statistics
 import sys
-from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -224,23 +223,24 @@ def by_pointing(rows: Sequence[Dict]) -> None:
     ----------
     rows : sequence of dict
         From ``inspect``. ``target`` (empty when no star of ``STARS`` is within ``STAR_DEG``), ``offset_arcsec`` from the
-        target's median position and ``sky`` (why the file is proposed as sky, else empty) are added to each.
+        target's median position and ``sky`` ("off target" or "offset": why the file is proposed as sky, else empty) are added to each.
     """
     for r in rows:
         c = degrees(r["ra"], r["dec"])
         near = min(((separation(c, s), n) for n, s in STARS.items()), default=None) if c else None
         r.update(target=near[1] if near and near[0] <= STAR_DEG else "", offset_arcsec="", sky="")
+        if not r["target"] and r["on_source"] == "0":
+            r["sky"] = "off target"
     for name in {r["target"] for r in rows} - {""}:
         mine = [r for r in rows if r["target"] == name and not r["problem"]]
         if not mine:
             continue
-        usual = Counter((r["exptime"], r["period"]) for r in mine).most_common(1)[0][0]
-        pos = [degrees(r["ra"], r["dec"]) for r in mine if (r["exptime"], r["period"]) == usual]
+        pos = [degrees(r["ra"], r["dec"]) for r in mine]
         mid = (statistics.median(p[0] for p in pos), statistics.median(p[1] for p in pos))
         for r in mine:
             off = 3600 * separation(degrees(r["ra"], r["dec"]), mid)
             r["offset_arcsec"] = f"{off:.1f}"
-            r["sky"] = "exposure" if (r["exptime"], r["period"]) != usual else "offset" if off > SKY_ARCSEC else ""
+            r["sky"] = "offset" if off > SKY_ARCSEC else ""
 
 
 def number_blocks(rows: Sequence[Dict]) -> None:
@@ -327,14 +327,14 @@ def groups(rows: Sequence[Dict]) -> List[Dict]:
     -------
     out : list of dict
         First and last file and UT, the count, the columns of ``GROUP`` and the number of files with
-        lost frames and with both AO loops running when they began.
+        lost frames and with each side's AO loop running when they began.
     """
     out = []
     for key, g in itertools.groupby(rows, key=lambda r: tuple(r[c] for c in GROUP)):
         g = list(g)
         out.append(dict(first=g[0]["number"], last=g[-1]["number"], files=len(g), ut_first=g[0]["ut"][11:19], ut_last=g[-1]["ut"][11:19],
                         **dict(zip(GROUP, key)), files_with_lost_frames=sum(r["lost"] not in ("", "0") for r in g),
-                        both_loops_running=sum("running" in r["ao_sx"].lower() and "running" in r["ao_dx"].lower() for r in g)))
+                        sx_loop_running=sum("running" in r["ao_sx"].lower() for r in g), dx_loop_running=sum("running" in r["ao_dx"].lower() for r in g)))
     return out
 
 
@@ -528,12 +528,12 @@ def main(argv: Sequence[str]) -> int:
     grp = groups(rows)
     write_table(os.path.join(tables, "files.csv"), rows)
     write_table(os.path.join(tables, "groups.csv"), grp)
-    print(f"\n{'files':>11}  {'n':>4}  {'UT':17}  {'folder':26} {'object':9} {'wheel 1':18} {'wheel 2':17} {'exp ms':>6} {'per ms':>6} {'coadd':>5}  {'gain':5} {'block':>5} {'AO on':>5}  lost")
+    print(f"\n{'files':>11}  {'n':>4}  {'UT':17}  {'folder':26} {'object':9} {'wheel 1':18} {'wheel 2':17} {'exp ms':>6} {'per ms':>6} {'coadd':>5}  {'gain':5} {'block':>5} {'SX, DX loop on':>14}  lost")
     for g in grp:
         ms = [f"{1e3 * float(g[k]):.2f}" if g[k] else "" for k in ("exptime", "period")]
         print(f"{g['first']:>5}-{g['last']:<5}  {g['files']:>4}  {g['ut_first']}-{g['ut_last']:8}  {g['folder'] or '?':26} {g['object'][:9]:9} {g['wheel1'][:18]:18} "
               f"{g['wheel2'][:17]:17} {ms[0]:>6} {ms[1]:>6} {g['coadd']:>5}  {(g['gain'] or '?')[:5]:5} {g['block']:>5} "
-              f"{g['both_loops_running']:>5}  {g['files_with_lost_frames'] or ''}")
+              f"{g['sx_loop_running']:>8}, {g['dx_loop_running']:>4}  {g['files_with_lost_frames'] or ''}")
     total = {}
     for r in rows:
         n, b = total.get(r["folder"], (0, 0))

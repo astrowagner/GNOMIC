@@ -135,7 +135,7 @@ c,o=run('--undo',m,'--move')
 assert c==0 and tree(G+'/data')==b,o
 assert all(os.stat(G+'/data/'+f).st_mtime_ns==s for f,s in st.items())
 
-# --by-pointing: wrong OBJNAME, two stars, skies by exposure, by offset, and by --assign where the headers cannot tell
+# --by-pointing: wrong OBJNAME, two stars, skies by pointing, by offset, and by --assign where the headers cannot tell
 N=G+'/data/UT20261231'
 P,A=("'07:39:16.83'","'+05:13:02.0'"),("'13:25:13.91'","'+54:59:16.2'")
 def low(n,t,pos,ms=200,**k):
@@ -144,7 +144,7 @@ def low(n,t,pos,ms=200,**k):
        LSTATUS="'AORunning'",RSTATUS="'AORunning'",**{'DATE-OBS':f"'2026-12-31T08:{t//60:02d}:{t%60:02d}.000'"},**k)
 for i in range(10): low(i+1,2*i,P)
 low(11,80,P)                                            # sky at the star's position and exposure, after a pause
-low(12,84,P,150)
+low(12,84,("'0'","'-90'"),150,ONSOURCE='0')
 low(13,88,("'07:39:18.83'",P[1]))                       # 30 arcsec east
 for i in range(5): low(14+i,300+2*i,A)
 low(19,320,A,NOMICFW2="'Blank+tape'")
