@@ -3,7 +3,9 @@
 
 In low gain good pixels read zero in the dark, so a dark shows only the stuck ones, and the zero level and response of the others
 come from the sky. Each pixel's level is fitted with a straight line against the level of its neighborhood, over sky files of several
-exposure times. The neighborhood takes the place of the exposure time, so clouds between or during the files do no harm.
+exposure times. The neighborhood takes the place of the exposure time, so clouds between or during the files do no harm. The slope and the scatter are then
+compared with the median of the good pixels around, so the edge of a field stop, also one that moved between the files, is not taken for
+a line of bad pixels.
 
 Usage
 -----
@@ -16,11 +18,12 @@ Outputs (in ``--out``)
 ----------------------
 gnomic_badpix_<tag>.fits
     Bit mask, uint16, shape (2048, 2048), detector X/Y, 0 = good, with the bits of ``gnomic_reduce.badpix``: 4 HIGH_DARK (dark above
-    ``--dark-adu``), 16 NOISY (noise between neighboring images of the calmest sky file above ``--nsig`` robust sigma), 32 LOW_RESP, 64 HIGH_RESP (slope of the
-    fit), 128 UNSTABLE (scatter about the fit above ``--nsig`` robust sigma). Zero outside the subframe. Pixels outside the lit
-    field are judged by the dark alone.
+    ``--dark-adu``), 16 NOISY (noise between neighboring images of the calmest sky file above ``--nsig`` robust sigma), 32 LOW_RESP,
+    64 HIGH_RESP (slope of the fit over that of the pixels around), 128 UNSTABLE (scatter about the fit above ``--nsig`` robust sigma and
+    ``--rms-ratio`` times that of the pixels around). Zero outside the subframe. Where the sky level varies by less than ``--min-range``,
+    pixels are judged by the dark alone.
 lowgain_response_<tag>.fits
-    float32, shape (3, 2048, 2048): slope, intercept (ADU) and rms scatter about the fit (ADU); NaN where not measured.
+    float32, shape (3, 2048, 2048): slope over that of the pixels around, intercept (ADU) and rms scatter about the fit (ADU); NaN where not measured.
 badpix_<tag>.png, badpix_<tag>.json
     Figure and numbers: shares per flag and quadrant, thresholds, files, comparison.
 """
@@ -31,6 +34,7 @@ import glob
 import json
 import os
 import sys
+import warnings
 from concurrent.futures import ProcessPoolExecutor
 from typing import Dict, Sequence, Tuple
 
@@ -133,6 +137,34 @@ def fit(y: np.ndarray, x: np.ndarray, use: np.ndarray) -> Tuple[np.ndarray, np.n
     return slope, zero, rms
 
 
+def local_median(v: np.ndarray, good: np.ndarray, half: int) -> np.ndarray:
+    """Median of the good pixels in a square around every pixel.
+
+    Parameters
+    ----------
+    v : ndarray, shape (ny, nx)
+        Values.
+    good : ndarray of bool, shape (ny, nx)
+        Pixels to use.
+    half : int
+        Half width of the square, px; it is ``2 * half + 1`` wide.
+
+    Returns
+    -------
+    m : ndarray, shape (ny, nx)
+        NaN where the square holds no good pixel.
+    """
+    w = 2 * half + 1
+    a = np.pad(np.where(good, v, np.nan).astype(np.float32), half, constant_values=np.nan)
+    view = np.lib.stride_tricks.sliding_window_view(a, (w, w))
+    out = np.empty(v.shape)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        for i in range(0, len(out), 16):
+            out[i:i + 16] = np.nanmedian(view[i:i + 16].reshape(-1, v.shape[1], w * w), axis=2)
+    return out
+
+
 def cut(v: np.ndarray, sel: np.ndarray, nsig: float) -> float:
     """Median plus ``nsig`` robust sigma (1.4826 times the median absolute deviation) of ``v`` over ``sel``."""
     m = float(np.median(v[sel]))
@@ -169,7 +201,9 @@ def main(argv: Sequence[str]) -> int:
     ap.add_argument("--high-resp", type=float, default=1.4)
     ap.add_argument("--nsig", type=float, default=7.0)
     ap.add_argument("--top", type=float, default=0.8, help="highest neighborhood level fitted, share of the quadrant's saturation level")
-    ap.add_argument("--lit", type=float, default=0.5, help="lit field: neighborhood at least this share of the quadrant's median")
+    ap.add_argument("--min-range", type=float, default=800.0, help="least range of the neighborhood level for a fit, ADU")
+    ap.add_argument("--rms-ratio", type=float, default=3.0, help="UNSTABLE needs this many times the scatter of the pixels around")
+    ap.add_argument("--half", type=int, default=4, help="half width of the square of pixels around, px")
     a = ap.parse_args(argv)
     target = os.path.join(a.out, f"gnomic_badpix_{a.tag}.fits")
     if os.path.exists(target):
@@ -195,19 +229,18 @@ def main(argv: Sequence[str]) -> int:
     for q in QUADS:
         limit[quad == q] = a.top * sat[q]
     info: Dict = {"saturation_adu": sat, "points": int(len(y)), "thresholds": {k: getattr(a, k) for k in
-                  ("dark_adu", "low_resp", "high_resp", "nsig", "sigma", "top", "lit", "block")}, "cuts": {}}
+                  ("dark_adu", "low_resp", "high_resp", "nsig", "sigma", "top", "min_range", "rms_ratio", "half", "block")}, "cuts": {}}
     calm = min(S, key=lambda r: float(np.median(r["var"][bits == 0])))       # moving clouds look like noise
     info["noise_from"] = calm["name"]
     good = bits == 0
     for turn in range(3):                                           # neighborhoods from good pixels only, so repeat with the new flags
         x = np.array([neighborhood(im, good, quad, a.sigma) for im in y])
-        level = np.nanmedian(x, axis=0)
-        lit = np.zeros(shape, bool)
-        for q in QUADS:
-            s = quad == q
-            lit[s] = np.nan_to_num(level[s]) >= a.lit * np.nanmedian(level[s & good])
-        lit = ndimage.binary_opening(lit, iterations=5)
-        slope, zero, rms = fit(y, x, np.isfinite(x) & (x < limit))
+        use = np.isfinite(x) & (x < limit) & (x > 100)               # not where good pixels clip at zero
+        span = np.where(use, x, -np.inf).max(0) - np.where(use, x, np.inf).min(0)
+        lit = ndimage.binary_opening(span >= a.min_range, iterations=5)
+        slope, zero, rms = fit(y, x, use)
+        slope /= local_median(slope, good & lit, a.half)
+        around = local_median(rms, good & lit, a.half)
         noise = np.sqrt(calm["var"])
         bits &= badpix.BITS["HIGH_DARK"]
         ok = lit & np.isfinite(slope)
@@ -219,7 +252,8 @@ def main(argv: Sequence[str]) -> int:
             for name, v in (("UNSTABLE", rms), ("NOISY", noise)):
                 c = cut(v, sel, a.nsig)
                 info["cuts"][f"{name}_Q{q}"] = c
-                bits[ok & (quad == q) & (v > c)] |= badpix.BITS[name]
+                bad = ok & (quad == q) & (v > c)
+                bits[bad & (v > a.rms_ratio * around) if name == "UNSTABLE" else bad] |= badpix.BITS[name]
         good = bits == 0
         print(f"pass {turn + 1}: {100 * (~good[lit]).mean():.2f}% of the lit field is bad", flush=True)
     full = np.zeros((2048, 2048), np.uint16)
@@ -246,6 +280,13 @@ def main(argv: Sequence[str]) -> int:
     fits.PrimaryHDU(full, header=h).writeto(target)
     with open(os.path.join(a.out, f"badpix_{a.tag}.json"), "w") as fh:
         json.dump(info, fh, indent=1)
+
+    import csv
+    rows = badpix.counts(full)
+    with open(os.path.join(a.out, f"badpix_counts_{a.tag}.csv"), "w", newline="") as fh:
+        w = csv.DictWriter(fh, list(rows[0]))
+        w.writeheader()
+        w.writerows(rows)
 
     import matplotlib
     matplotlib.use("Agg")

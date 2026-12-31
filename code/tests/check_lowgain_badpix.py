@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check make_lowgain_badpix.py on made-up sky and dark files with planted bad pixels, clouds and a vignetted edge.
+"""Check make_lowgain_badpix.py on made-up sky and dark files with planted bad pixels, clouds and a field stop that moves.
 
 Usage
 -----
@@ -35,6 +35,7 @@ def main() -> None:
         f = np.empty((50, ny, nx), np.float32)
         for k in range(50):
             sky = base * (1 + 0.1 * np.sin(k / 8 + i)) * field                  # clouds
+            sky = sky * (1 / (1 + np.exp((xx - (300 if i < 3 else 312)) / 4)) * 0.6 + 0.4)      # soft stop edge, moved by 12 px
             f[k] = np.clip(sky * resp - 500 + rng.normal(0, 1, (ny, nx)) * np.where(kind == 4, 80, 7), 0, 15600)
             f[k][kind == 1] = 15600
         h = fits.Header({"DATE-OBS": "2026-12-31T00:00:00", "EXPTIME": t, "FRAMETIM": t, "GSUB_X0": 824, "GSUB_Y0": 824, "GCOADD": 2})
