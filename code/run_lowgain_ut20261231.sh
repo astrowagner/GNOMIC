@@ -7,7 +7,7 @@
 #   ROOT     folder that holds Procyon_UT20261231/raw, Alcor_UT20261231/raw, SKY_UT20261231 and Darks_UT20261231
 #            (sort_night.py); the products go to ROOT/reduction/
 #   check    count the files and list the settings; writes nothing
-#   mask     bad-pixel mask from the sky and dark files (ROOT/reduction/calib_UT20261231/); a finished mask is passed over
+#   mask     bad-pixel mask from the sky and dark files (ROOT/reduction/calib_master_UT20261231/); a finished mask is passed over
 #   reduce   reduce-gnomic TARGET_UT20261231 (ROOT/reduction/TARGET_UT20261231/); a run that stopped goes on
 #   tpe      klip-tpe-gnomic on the finished reduction; a run that stopped goes on. Needs CONTRASTS, one injected contrast per
 #            annulus, such as CONTRASTS="2e-3 3e-4": take them from check_products.py
@@ -27,7 +27,7 @@ case "${TARGET}" in Procyon|Alcor) ;; *) usage ;; esac
 CODE="$(cd "$(dirname "$0")" && pwd)"
 BIN="${GNOMIC_VENV:-${HOME:?}/venvs/gnomic-kliptpe}/bin"
 RED="${ROOT:?}/reduction"
-MASK="${RED:?}/calib_UT20261231/gnomic_badpix_UT20261231.fits"
+MASK="${RED:?}/calib_master_UT20261231/gnomic_badpix_master_UT20261231.fits"
 SET="${TARGET:?}_UT20261231"
 OUT="${RED:?}/${SET:?}"
 ARGS=("${SET}" --workers "${WORKERS}" --set data_root="${ROOT:?}" --set out_root="${RED:?}" --set badpix="${MASK:?}")
@@ -40,7 +40,7 @@ case "${WHAT}" in
   mask)
     if [[ -f "${MASK:?}" ]]; then echo "mask done already"
     else "${BIN:?}/python" "${CODE:?}/make_lowgain_badpix.py" --sky "${ROOT:?}/SKY_UT20261231" --darks "${ROOT:?}/Darks_UT20261231" \
-           --out "${RED:?}/calib_UT20261231" --tag UT20261231 --workers "${WORKERS}"; fi ;;
+           --out "${RED:?}/calib_master_UT20261231" --tag master_UT20261231 --workers "${WORKERS}"; fi ;;
   reduce)
     [[ -f "${MASK:?}" ]] || { echo "make the mask first" >&2; exit 1; }
     if [[ -f "${OUT:?}/summary.json" ]]; then echo "reduction done already"
