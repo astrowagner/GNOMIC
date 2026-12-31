@@ -26,7 +26,9 @@ space changed for GNOMIC:
 - ``comb_type``, the combination of the derotated frames, is searched among ``COMB_TYPES`` for each
   partition ("nwadi" is noise-weighted), and so is ``mean_sub``, the means subtracted before KLIP:
   none, each frame's over the zone ("spatial"), the references' mean frame ("temporal") or both.
-  ``--comb-type`` and ``--mean-sub`` fix either one. KLIP-FM model images of a median combination are
+  ``--comb-type`` and ``--mean-sub`` fix either one;
+- ``bin``, ``filter``, ``comb_type`` and ``mean_sub`` are linked: every partition of a trial has the
+  same value (``--link`` names others; KLIP-TPE itself links the first two). KLIP-FM model images of a median combination are
   approximate, since a median is not linear; the search scores injected companions instead.
 
 Usage
@@ -34,7 +36,7 @@ Usage
     klip-tpe-gnomic REDUCTION [--tag TAG] [--workers N] [--resume] [--smoke] [--no-show]
                     [--sides SX DX] [--ann-arcsec 0 0.7 1.5 ...] [--n-iter N ...] [--n-init N ...]
                     [--comb-type search|nwadi|mean|median] [--mean-sub search|none|spatial|temporal|both]
-                    [--filter-min PX] [--filter-max PX] [--use-contrast C ...] [--pxscale S] [--lam M] [--dry-run] [-- KLIP-TPE OPTIONS]
+                    [--link NAME ...] [--filter-min PX] [--filter-max PX] [--use-contrast C ...] [--pxscale S] [--lam M] [--dry-run] [-- KLIP-TPE OPTIONS]
 
 ``REDUCTION`` is a finished ``reduce-gnomic`` output folder, such as ``Procyon_UT20261219``. The run
 goes to ``REDUCTION/klip_tpe/run_<REDUCTION's name>_<TAG>``, so that the live window, which KLIP-TPE
@@ -73,6 +75,7 @@ MIN_SPAN_DEG = 25.0
 #: at 101 px; only the third rises again, by 18 +- 6% at 171 px. Annuli beyond 2.9 arcsec were not measured.
 FILTER_ARCSEC = (0.161, 0.483, 1.085)
 COMB_TYPES = ("nwadi", "mean", "median")                     # KLIP-TPE's combinations; the first is its default
+LINKS = ("bin", "filter", "comb_type", "mean_sub")             # one value for all partitions of a trial
 MEAN_SUBS = ("none", "spatial", "temporal", "both")          # klip_tpe.klip.MEAN_SUBS
 #: reduce_nomic's name of a cube of every binned frame: prefix and cube number.
 CUBE_NAME = re.compile(r"(.*)_cube([12])_align_cen_bin\.fits$")
@@ -245,7 +248,8 @@ def filter_range(pxscale: float, filter_min: Optional[int] = None, filter_max: O
     return lo, min(max(start, lo), hi), hi
 
 
-def install(pxscale: float, comb_type: Optional[str] = None, filter_max: Optional[int] = None, filter_min: Optional[int] = None) -> None:
+def install(pxscale: float, comb_type: Optional[str] = None, filter_max: Optional[int] = None, filter_min: Optional[int] = None,
+            links: Optional[Sequence[str]] = None) -> None:
     """Make this process's ``klip-tpe generic`` read GNOMIC reductions.
 
     Parameters
@@ -257,6 +261,8 @@ def install(pxscale: float, comb_type: Optional[str] = None, filter_max: Optiona
         None leaves KLIP-TPE's own, as for a resumed run, whose space comes from its checkpoint.
     filter_max, filter_min : int or None, default None
         Widest and narrowest high-pass searched, px (:func:`filter_range`).
+    links : sequence of str or None, default None
+        Parameters with one value for all partitions of a trial. None leaves KLIP-TPE's own, or a resumed run's.
 
     Returns
     -------
@@ -269,6 +275,16 @@ def install(pxscale: float, comb_type: Optional[str] = None, filter_max: Optiona
     if getattr(generic, "_gnomic", False):
         return
     plain_load, plain_space = generic.load_cube, generic.make_space
+    if links is not None:
+        from klip_tpe.runner import RunConfig
+        plain_init = RunConfig.__init__
+
+        def init(self, *args, **kw):
+            """``RunConfig``'s own, with GNOMIC's links where the caller names none."""
+            kw.setdefault("link_params", list(links))
+            plain_init(self, *args, **kw)
+
+        RunConfig.__init__ = init
 
     def load_cube(cube, angles, psf=None, name="data", **kw):
         """``generic.load_cube``, with reduce_nomic's products read by ``load_side``."""
@@ -441,6 +457,8 @@ def main(argv: Sequence[str]) -> int:
     ap.add_argument("--n-init", type=int, nargs="+", default=[100])
     ap.add_argument("--comb-type", choices=("search",) + COMB_TYPES, default="search")
     ap.add_argument("--mean-sub", choices=("search",) + MEAN_SUBS, default="search")
+    ap.add_argument("--link", nargs="*", choices=("bin", "n_ang", "filter", "angsep", "anglemax", "corr_thresh", "noise_max", "coronoise_max",
+                                                  "k_klip", "mean_sub", "comb_type"), default=list(LINKS))
     ap.add_argument("--filter-min", type=int)
     ap.add_argument("--filter-max", type=int)
     ap.add_argument("--use-contrast", type=float, nargs="+")
@@ -494,7 +512,7 @@ def main(argv: Sequence[str]) -> int:
     cmd += extra
     print("klip-tpe " + " ".join(shlex.quote(c) for c in cmd), flush=True)
     if not a.resume:
-        print(f"comb_type: {a.comb_type}", flush=True)
+        print(f"comb_type: {a.comb_type}; linked over the partitions: {' '.join(a.link) or 'nothing'}", flush=True)
     if a.dry_run:
         return 0
     try:
@@ -502,7 +520,7 @@ def main(argv: Sequence[str]) -> int:
     except ImportError as exc:
         print(f"klip-tpe is not installed here ({exc}); see the README's KLIP-TPE section", file=sys.stderr)
         return 2
-    install(a.pxscale, None if a.resume else a.comb_type, a.filter_max, a.filter_min)
+    install(a.pxscale, None if a.resume else a.comb_type, a.filter_max, a.filter_min, None if a.resume else a.link)
     sys.argv = ["klip-tpe"] + cmd
     out = cli.main(cmd)
     return int(out or 0)

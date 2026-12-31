@@ -98,8 +98,8 @@ fi
 if [[ "${WHAT}" == tpe ]]; then
   [[ -f "${WIDE:?}/summary.json" ]] || { echo "finish the wide reduction first: $0 ROOT wide" >&2; exit 1; }
   MORE=()
-  if [[ -d "${WIDE:?}/klip_tpe/run_Merak_UT20261225_v4_comb" ]]; then MORE=(--resume); fi
-  "${HOME:?}/venvs/gnomic-kliptpe/bin/klip-tpe-gnomic" "${WIDE:?}" --tag comb --workers "${WORKERS}" \
+  if [[ -d "${WIDE:?}/klip_tpe/run_Merak_UT20261225_v4_linked" ]]; then MORE=(--resume); fi
+  "${HOME:?}/venvs/gnomic-kliptpe/bin/klip-tpe-gnomic" "${WIDE:?}" --tag linked --workers "${WORKERS}" \
     --n-iter 5000 2500 --n-init 250 --use-contrast 2.5e-3 3.9e-4 2.6e-4 3.9e-4 4.7e-4 4.9e-4 ${MORE[@]+"${MORE[@]}"}
 fi
 echo "done: ${WHAT}"
