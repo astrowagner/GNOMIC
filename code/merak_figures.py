@@ -3,12 +3,12 @@
 
 Usage
 -----
-    python3 merak_figures.py ROOT [--out FOLDER] [--only NAME ...] [--tpe-run FOLDER] [--filter-sweep CSV]
+    python3 merak_figures.py ROOT [--out FOLDER] [--only NAME ...] [--tpe-run FOLDER] [--filter-sweep TRUE_CSV REVERSED_CSV]
                              [--reduction NAME] [--star-quality CSV]
 
 ``ROOT`` holds ``Merak_UT20261225/`` (raw) and ``reduction/`` (``calib_UT20261225_local/`` and the reduction NAME, default
 ``Merak_UT20261225_v4``). ``NAME`` is one of
-``calibration``, ``unstable``, ``sequence``, ``psf``, ``strip``, ``contrast``, ``history``, ``noise`` (needs ``--star-quality``, star_quality.py's table) and ``tpe`` (drawn only when named; ``--tpe-run`` is the KLIP-TPE run), ``filter`` (when ``--filter-sweep`` gives sweep_filter.py's table). Reads only, apart from the output folder (default
+``calibration``, ``unstable``, ``sequence``, ``psf``, ``strip``, ``contrast``, ``history``, ``noise`` (needs ``--star-quality``, star_quality.py's table) and ``tpe`` (drawn only when named; ``--tpe-run`` is the KLIP-TPE run), ``filter`` (when ``--filter-sweep`` gives sweep_run_filter.py's two tables). Reads only, apart from the output folder (default
 ``ROOT/reduction/NAME/figures/``), where files of the same names are replaced.
 
 Outputs
@@ -30,10 +30,12 @@ fig_history.png
 fig_adi.png, fig_contrast.png
     Classical ADI images with an S/N map, and 5 sigma contrast against separation.
 fig_tpe.png
-    Score of every evaluation of a KLIP-TPE run, its running best and the validated winners.
+    Score of every evaluation of a KLIP-TPE run (pixels binned 5 x 5), its running best and the settings used.
+fig_klip.png, fig_limits.png
+    The run's stitched image and S/N maps, and its contrast beside classical ADI's.
 fig_filter.png
-    Injected S/N against the width of the high-pass filter in each annulus.
-contrast_cadi.csv, psf_profiles.csv, numbers.json
+    Injected S/N against the width of the high-pass filter in each annulus, for the true and the reversed rotation.
+contrast_cadi.csv, contrast_klip.csv, psf_profiles.csv, numbers.json
     Values behind the figures and those quoted in the text.
 
 Notes
@@ -754,93 +756,197 @@ def contrast(red: str, out: str) -> Dict:
                 "throughput": thr[p].tolist(), "contrast_5sigma": five[p].tolist()} for p in ims}
 
 
-def fig_tpe(run: str, out: str) -> Dict:
-    """Draw ``fig_tpe.png`` from the finished annuli of a KLIP-TPE run.
+def used_settings(result: Dict) -> Tuple[int, float, Dict]:
+    """Return the settings behind one annulus of a KLIP-TPE run's stitched image.
+
+    Parameters
+    ----------
+    result : dict
+        One entry of ``results`` in the run's ``checkpoint.json``.
+
+    Returns
+    -------
+    index : int
+        Evaluation they come from, counted from 0.
+    snr : float
+        Median S/N of injections that did not elect them: eight fresh sets for the search's winner, and the validation sets for a runner-up
+        that the final injection grid put in its place.
+    config : dict
+        ``selected`` and ``per_partition``.
+    """
+    grid = result.get("final_grid") or {}
+    if grid.get("changed"):
+        return int(grid["eval_index"]), float(grid["validated_score"]), grid["config"]
+    return int(result["winner_index"]), float(result["winner_score"]), result["winner_config"]
+
+
+def usable_apertures(coverage: np.ndarray, sep: float, fwhm: float, least: float = 0.4) -> int:
+    """Count the apertures of one FWHM on a ring that hold enough data.
+
+    Parameters
+    ----------
+    coverage : ndarray, shape (ny, nx)
+        Share of the frames with data at each pixel, the star at the header's center.
+    sep : float
+        Radius of the ring, px.
+    fwhm : float
+        FWHM of the PSF, px.
+    least : float, default 0.4
+        Least coverage of every pixel in an aperture.
+
+    Returns
+    -------
+    count : int
+        Number of apertures.
+    """
+    cen = (coverage.shape[0] - 1) / 2 - 0.1                          # blocks of 5 px centered on px 440 put the star (439.5) at 86.9
+    y, x = np.indices(coverage.shape)
+    n = int(2 * np.pi * sep / fwhm)
+    phi = 2 * np.pi * np.arange(n) / n
+    return sum(bool((coverage[np.hypot(x - cen - sep * np.cos(p), y - cen - sep * np.sin(p)) <= fwhm / 2] >= least).all()) for p in phi)
+
+
+def fig_tpe(run: str, out: str, cadi: str = "") -> Dict:
+    """Draw ``fig_tpe.png``, ``fig_klip.png`` and ``fig_limits.png`` from a finished KLIP-TPE run.
 
     Parameters
     ----------
     run : str
-        Run folder, with ``results.jsonl`` and ``annulusNN/validation.json`` and ``final_setup.txt``.
+        Run folder, with ``results.jsonl``, ``checkpoint.json``, ``contrast_curve.txt``, ``coverage.fits`` and the stitched images.
     out : str
         Output folder.
+    cadi : str, default ""
+        ``contrast_cadi.csv`` for the comparison; empty takes the one in ``out``.
 
     Returns
     -------
     num : dict
-        Per annulus: evaluations, injected contrast, best search score, the winner's median S/N on fresh injections, their scatter and
-        the contrast at S/N 5, by scaling.
+        Per annulus the evaluations, injected contrast, best search score, and the settings used with their S/N; and the contrast curve
+        at S/N 5 and at 5 sigma with the small-sample factor.
     """
+    from scipy.stats import norm, t as student
     plt = style()
     with open(os.path.join(run, "results.jsonl")) as fh:
         rows = [json.loads(x) for x in fh if x.strip()]
-    # results.jsonl counts annuli from 0, the annulusNN folders from 1.
-    done = [k for k in sorted({r["annulus"] + 1 for r in rows}) if os.path.exists(os.path.join(run, f"annulus{k:02d}", "final_setup.txt"))]
-    fig, ax = plt.subplots(len(done), 1, figsize=(3.5, 0.55 + 1.75 * len(done)), layout="constrained", squeeze=False)
+    with open(os.path.join(run, "checkpoint.json")) as fh:
+        results = json.load(fh)["results"]
+    px = PX * 5
+    fig, ax = plt.subplots(2, 3, figsize=(7.2, 4.3), layout="constrained")
     num = {}
-    for a, k in zip(ax[:, 0], done):
-        q = sorted((r for r in rows if r["annulus"] == k - 1 and r["phase"] in ("warmup", "tpe", "explore", "local", "seed")), key=lambda r: r["index"])
-        i, v = np.array([r["index"] for r in q]), np.array([r["score"] for r in q], float)
-        warm = np.array([r["phase"] == "warmup" for r in q])
-        text = dict(x.split(":", 1) for x in open(os.path.join(run, f"annulus{k:02d}", "final_setup.txt")) if ":" in x and not x.startswith("#"))
-        text = {a_.strip(): b_.strip() for a_, b_ in text.items()}
-        with open(os.path.join(run, f"annulus{k:02d}", "validation.json")) as fh:
-            val = json.load(fh)
-        c, won = float(q[0]["contrast"]), float(text["median_SNR"])
-        cand = [x for x in val if x["eval_index"] == int(text["step"]) - 1]
-        if not cand or not np.any(np.isclose(v[i == cand[0]["eval_index"]], cand[0]["search_score"], atol=1e-6)):
-            raise ValueError(f"annulus {k}: the winner in final_setup.txt does not match results.jsonl")
-        num[f"annulus{k}"] = {"evaluations": len(q), "contrast": c, "best_search": float(v.max()), "validated_snr": won, "partitions": text.get("nights", ""),
-                              "election_draws_sd": float(np.std(cand[0]["trials"], ddof=1)), "contrast_snr5": 5 * c / won, "edges_px": text["inrad/outrad"]}
-        a.plot(i[warm], v[warm], "o", ms=2.5, mfc="none", mew=0.6, color="0.5", label="Random")
-        a.plot(i[~warm], v[~warm], ".", ms=3, color="#31688e", label="Guided")
-        a.plot(i, np.maximum.accumulate(v), color="black", lw=1.2, label="Best So Far")
-        a.axhline(won, color="#d95f02", lw=1.4, ls="--", label="Winner, Validated")
-        e = [float(x) * PX for x in text["inrad/outrad"].replace("px", "").split("/")]
-        a.set(title=f"{e[0]:.1f}–{e[1]:.1f}″, Contrast {c * 1e4:.3g}" + r"$\times10^{-4}$", ylabel="Injected S/N", xlim=(-3, i.max() + 4), ylim=(-0.2, v.max() * 1.18))
+    for a, r in zip(ax.flat, results):
+        q = sorted((x for x in rows if x["annulus"] == r["annulus"]), key=lambda x: x["index"])
+        i, v = np.array([x["index"] for x in q]), np.array([np.nan if x["score"] is None else x["score"] for x in q], float)
+        warm = np.array([x["phase"] in ("warmup", "seed") for x in q])
+        index, snr, config = used_settings(r)
+        pp = [config["per_partition"][p] for p in config["selected"]]
+        num[f"annulus{r['annulus'] + 1}"] = {"evaluations": len(q), "contrast": r["contrast"], "best_search": float(np.nanmax(v)), "used_index": index,
+                                            "used_snr": snr, "partitions": config["selected"], "k_klip": [x["k_klip"] for x in pp],
+                                            "bin": [x["bin"] for x in pp], "filter_px": [5 * x["filter"] for x in pp],
+                                            "mean_sub": pp[0]["mean_sub"], "comb_type": pp[0]["comb_type"], "edges_arcsec": [r["inrad"] * px, r["outrad"] * px]}
+        a.plot(i[~warm], v[~warm], ".", ms=1.2, color="#31688e", alpha=0.5, label="Guided", rasterized=True)
+        a.plot(i[warm], v[warm], ".", ms=2, color="0.55", label="Random", rasterized=True)
+        a.plot(i, np.fmax.accumulate(v), color="black", lw=1.2, label="Best So Far")
+        a.axhline(snr, color="#d95f02", lw=1.4, ls="--", label="Settings Used, on Other Injections")
+        a.set(title=f"{r['inrad'] * px:.1f}–{r['outrad'] * px:.1f}″, {r['contrast'] * 1e4:.3g}" + r"$\times10^{-4}$", xlim=(0, len(q)), ylim=(0, 14))
         a.grid(alpha=0.25, lw=0.5)
-    ax[-1, 0].set_xlabel("Evaluation")
-    fig.legend(*ax[0, 0].get_legend_handles_labels(), loc="outside lower center", ncols=2)
+    for a in ax[1]:
+        a.set_xlabel("Evaluation")
+    for a in ax[:, 0]:
+        a.set_ylabel("Injected S/N")
+    h, l = ax[0, 0].get_legend_handles_labels()
+    fig.legend(h, l, loc="outside lower center", ncols=4, markerscale=4)
     fig.savefig(os.path.join(out, "fig_tpe.png"), dpi=300)
+    plt.close(fig)
+
+    get = lambda name: np.squeeze(fits.getdata(os.path.join(run, name + ".fits")).astype(float))
+    cov = get("coverage")
+    yy, xx = np.indices(cov.shape)
+    cen = (cov.shape[0] - 1) / 2 - 0.1
+    keep = (cov >= 0.2) & (np.hypot(xx - cen, yy - cen) <= results[-1]["outrad"])
+    ext = [(-0.5 - cen) * px, (cov.shape[1] - 0.5 - cen) * px, (-0.5 - cen) * px, (cov.shape[0] - 0.5 - cen) * px]
+    fig, ax = plt.subplots(1, 3, figsize=(7.2, 2.95), layout="constrained", sharex=True, sharey=True)
+    noise = get("klip_stitched_noise")
+    for a, name, title, lim, cmap in ((ax[0], "klip_stitched", "Image", None, "inferno"), (ax[1], "klip_stitched_snr", "S/N", 5, "viridis"),
+                                      (ax[2], "klip_stitched_snr_inj", "S/N, With Injections", 12, "viridis")):
+        im = get(name)
+        im = im if im.ndim == 2 else im[0]
+        if lim is None:
+            im, lim = im / noise, 4
+        h = a.imshow(np.where(keep, im, np.nan), vmin=-min(lim, 5), vmax=lim, cmap=cmap, extent=ext)
+        a.set_title(title)
+        a.plot(0, 0, "+", color="cyan", ms=5, mew=0.8)
+        a.set(xticks=(-4, -2, 0, 2, 4), yticks=(-4, -2, 0, 2, 4), xlim=(-4.2, 4.2), ylim=(-4.2, 4.2), xlabel="ΔRA (Arcsec)")
+        a.set_xticklabels(["4", "2", "0", "−2", "−4"])
+        fig.colorbar(h, ax=a, location="bottom", label="Pixel Value / Noise" if name == "klip_stitched" else "S/N", pad=0.02)
+    ax[0].set_ylabel("ΔDec (Arcsec)")
+    fig.savefig(os.path.join(out, "fig_klip.png"), dpi=300)
+    plt.close(fig)
+
+    curve = []
+    with open(os.path.join(run, "contrast_curve.txt")) as fh:
+        for x in fh:
+            if x.startswith("# position angles"):
+                break
+            if not x.startswith("#") and len(x.split()) == 2:
+                curve.append([float(q) for q in x.split()])
+    sep, five = np.array(curve).T
+    fwhm = 5.382                                                      # the run's, binned px
+    n = np.array([usable_apertures(cov, r / px, fwhm) for r in sep])
+    small = five * student.isf(norm.sf(5), n - 2) / 5                # the run's S/N holds sqrt(1 + 1/n) already
+    num["curve"] = {"sep_arcsec": sep.tolist(), "contrast_snr5": five.tolist(), "apertures": n.tolist(), "contrast_5sigma": small.tolist()}
+    with open(os.path.join(out, "contrast_klip.csv"), "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["sep_arcsec", "contrast_snr5", "apertures", "contrast_5sigma"])
+        w.writerows(zip(sep, five, n, small))
+    with open(cadi or os.path.join(out, "contrast_cadi.csv"), newline="") as fh:
+        q = [x for x in csv.DictReader(fh) if x["partition"] == "ALL" and x["contrast_5sigma"] not in ("", "nan")]
+    fig, ax = plt.subplots(figsize=(3.5, 3.1), layout="constrained")
+    ax.semilogy([float(x["sep_arcsec"]) for x in q], [float(x["contrast_5sigma"]) for x in q], "o-", color="black", ms=3.5, lw=1.4, label="Classical ADI, 5σ")
+    ax.semilogy(sep, small, "s-", color="#d95f02", ms=3.5, lw=2, label="KLIP-TPE, 5σ")
+    ax.semilogy(sep, five, ":", color="#d95f02", lw=1.4, label="KLIP-TPE, S/N = 5 in Apertures")
+    ax.set(xlabel="Separation (Arcsec)", ylabel="Contrast", xlim=(0.2, 4.1), ylim=(1e-4, 5e-2))
+    ax.grid(alpha=0.25, lw=0.5, which="both")
+    ax.legend(fontsize=7)
+    fig.savefig(os.path.join(out, "fig_limits.png"), dpi=300)
     plt.close(fig)
     return num
 
 
-def fig_filter(table: str, out: str) -> Dict:
-    """Draw ``fig_filter.png`` from sweep_filter.py's table.
+def fig_filter(tables: Sequence[str], out: str) -> Dict:
+    """Draw ``fig_filter.png`` from sweep_run_filter.py's tables.
 
     Parameters
     ----------
-    table : str
-        The CSV file. Annuli in which some width is missing are left out.
+    tables : sequence of str
+        The CSV files for the true and for the reversed rotation.
     out : str
         Output folder.
 
     Returns
     -------
     num : dict
-        By annulus, the median S/N at each width in px.
+        By rotation and annulus, the mean S/N at each width in px.
     """
-    import csv
     plt = style()
-    score: Dict = {}
-    with open(table, newline="") as fh:
-        for r in csv.DictReader(fh):
-            if r["setting"] == "winner":
-                k = (int(r["annulus"]), float(r["r_in_px"]) * PX, float(r["r_out_px"]) * PX)
-                score.setdefault(k, {}).setdefault(int(r["filter_px"]), []).append(float(r["score"]))
-    full = max(len(v) for v in score.values())
-    fig, ax = plt.subplots(figsize=(3.5, 2.9), layout="constrained")
+    fig, ax = plt.subplots(1, 2, figsize=(7.2, 3.0), layout="constrained", sharey=True)
     num = {}
-    for (k, a, b), c, m in zip(sorted(q for q in score if len(score[q]) == full), plt.get_cmap("viridis")(np.linspace(0, 0.85, 4)), "osD^"):
-        w = np.array(sorted(x for x in score[(k, a, b)] if x > 0))
-        v = [np.array(score[(k, a, b)][x]) for x in w]
-        ax.errorbar(w, [np.median(x) for x in v], [np.std(x, ddof=1) / np.sqrt(len(x)) for x in v], color=c, marker=m, ms=4, lw=1.2,
-                    capsize=2, label=f"{a:.1f}–{b:.1f}″")
-        num[f"annulus{k}"] = {int(x): float(np.median(y)) for x, y in score[(k, a, b)].items()}
-    ax.axvline(63, color="0.4", lw=1, ls=":", label="Widest Searched")
-    ax.set(xlabel="High-Pass Filter Width (px)", ylabel="Injected S/N", ylim=(0, None))
-    ax.grid(alpha=0.25, lw=0.5)
-    fig.legend(loc="outside lower center", ncols=3)
+    edges = (0.0, 0.7, 1.5, 2.2, 2.9, 3.6, 3.9)
+    for a, table, title in zip(ax, tables, ("True Rotation", "Reversed Rotation")):
+        score: Dict = {}
+        with open(table, newline="") as fh:
+            for r in csv.DictReader(fh):
+                score.setdefault(int(r["annulus"]), {}).setdefault(int(r["filter_px"]), []).append(float(r["score"]))
+        for k, c, m in zip(sorted(score), plt.get_cmap("viridis")(np.linspace(0, 0.88, 6)), "osD^vP"):
+            w = sorted(score[k])
+            v = [np.array(score[k][x]) for x in w]
+            a.errorbar(w, [np.nanmean(x) for x in v], [np.nanstd(x, ddof=1) / np.sqrt(len(x)) for x in v], color=c, marker=m, ms=4, lw=1.2,
+                       capsize=2, label=f"{edges[k - 1]:.1f}–{edges[k]:.1f}″")
+            num.setdefault(title, {})[f"annulus{k}"] = {int(x): round(float(np.nanmean(y)), 3) for x, y in score[k].items()}
+        a.axvline(150, color="0.4", lw=1, ls=":", label="Widest Searched")
+        a.set(xlabel="High-Pass Filter Width (px)", title=title, ylim=(0, None))
+        a.grid(alpha=0.25, lw=0.5)
+    ax[0].set_ylabel("Injected S/N")
+    fig.legend(*ax[0].get_legend_handles_labels(), loc="outside lower center", ncols=4)
     fig.savefig(os.path.join(out, "fig_filter.png"), dpi=300)
     plt.close(fig)
     return num
@@ -866,7 +972,7 @@ def main(argv: List[str]) -> int:
     ap.add_argument("--reduction", default="Merak_UT20261225_v4")
     ap.add_argument("--star-quality")
     ap.add_argument("--tpe-run")
-    ap.add_argument("--filter-sweep")
+    ap.add_argument("--filter-sweep", nargs=2)
     a = ap.parse_args(argv)
     red = os.path.join(a.root, "reduction", a.reduction)
     out = a.out or os.path.join(red, "figures")
