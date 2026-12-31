@@ -402,7 +402,7 @@ def annuli(half: int, pxscale: float, filter_max: Optional[int] = None) -> List[
     lim = (half - (filter_max or filter_range(pxscale)[2]) / 2) * pxscale
     edges = [e for e in ANN_ARCSEC if e <= lim]
     last = np.floor(lim * 10) / 10
-    if len(edges) < len(ANN_ARCSEC) and last - edges[-1] >= 0.3:
+    if len(edges) < len(ANN_ARCSEC) and last - edges[-1] >= 0.3 - 1e-6:
         edges.append(float(last))
     return edges
 
