@@ -1,0 +1,26 @@
+{
+ "settings": {
+  "folder": "Alcor_UT20261231/raw",
+  "files": [1234, 2270],
+  "star_guess": [[380, 699], [1079, 696]],
+  "ra_hours": 13.4205,
+  "dec_deg": 54.9878,
+  "kind": "",
+  "target": "",
+  "ut": "20261231",
+  "dark": "",
+  "badpix_bits": 65535,
+  "sat_adu": 12500.0,
+  "coadd": 10,
+  "bg_min_frames": 120,
+  "bg_exclude_y": null,
+  "n_stars": 1,
+  "sides": ["SX"],
+  "pa_source": "auto",
+  "split_nods": true,
+  "radius": 440,
+  "prebin": 20,
+  "unstable_ratio": 2.5
+ },
+ "notes": "Alcor, night of UT 2026-12-31. Low gain, SX only (the DX loop was never closed and DX not nodded), one field stop without a crossed band, 199.86 ms exposure, 200 ms period, files of 10 images of 5 frames, subframe 1500 x 1500 at (300, 165). No dark: it reads zero in low gain, and the opposite nod takes the zero level out. 2 s coadds, 20 of them (40 s) per binned frame. Clouds changed the sky level by up to a factor of 2. Files 1301-1458 (100 ms, and one in high gain) are left out by the inventory, which keeps the most common exposure. Alcor B, an M dwarf 1.1 arcsec away in 2010 (Mamajek et al. 2010, AJ 139, 919), is in the field. Coordinates: ICRS at epoch 2027.0, as LBT_RA and LBT_DEC."
+}

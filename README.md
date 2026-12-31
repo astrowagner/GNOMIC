@@ -27,6 +27,8 @@ Data assessment and reduction code for GNOMIC, the upgraded LBTI/NOMIC 10 µm ca
 | `code/noise_vs_time.py` | Noise over ideal against the time averaged, for GeoSnap (high and low gain) and AQUARIUS (NOMIC) measured in the same way; searches the NOMIC archive for long runs without offsets. |
 | `code/tests/check_noise_vs_time.py` | Tests it on synthetic NOMIC and GNOMIC data. |
 | `code/lowgain_bin.py`, `code/lowgain_wander.py`, `code/lowgain_fair_nods.py` | Nod times compared in low gain with the same processing, on a stare and on real nods; run in this order. |
+| `code/make_lowgain_badpix.py` | Bad-pixel mask for low gain from sky files of several exposure times, fitted against the neighborhood's level so that clouds do no harm. Test: `code/tests/check_lowgain_badpix.py`. |
+| `code/run_lowgain_ut20261231.sh` | Mask, reduction and KLIP-TPE of the low-gain sequences of UT 2026-12-31 (Procyon and Alcor, SX only). |
 | `code/lowgain_calib.py` | Gain, read noise, zero level and saturation of the detector in low gain, from sky exposures at several times. |
 | `code/noise_by_scale.py` | Splits the slow noise into a part smooth over the field (sky, telescope) and a part separate in each pixel (detector), high and low gain. |
 | `code/noise_by_signal.py` | Slow noise of single pixels against their signal, frames and gain (sky, darks, low gain); `--plot` draws it. Test: `code/tests/check_noise_by_signal.py` |
