@@ -16,7 +16,7 @@ Outputs (in ``--out``)
 ----------------------
 gnomic_badpix_<tag>.fits
     Bit mask, uint16, shape (2048, 2048), detector X/Y, 0 = good, with the bits of ``gnomic_reduce.badpix``: 4 HIGH_DARK (dark above
-    ``--dark-adu``), 16 NOISY (noise between neighboring images above ``--nsig`` robust sigma), 32 LOW_RESP, 64 HIGH_RESP (slope of the
+    ``--dark-adu``), 16 NOISY (noise between neighboring images of the calmest sky file above ``--nsig`` robust sigma), 32 LOW_RESP, 64 HIGH_RESP (slope of the
     fit), 128 UNSTABLE (scatter about the fit above ``--nsig`` robust sigma). Zero outside the subframe. Pixels outside the lit
     field are judged by the dark alone.
 lowgain_response_<tag>.fits
@@ -196,6 +196,8 @@ def main(argv: Sequence[str]) -> int:
         limit[quad == q] = a.top * sat[q]
     info: Dict = {"saturation_adu": sat, "points": int(len(y)), "thresholds": {k: getattr(a, k) for k in
                   ("dark_adu", "low_resp", "high_resp", "nsig", "sigma", "top", "lit", "block")}, "cuts": {}}
+    calm = min(S, key=lambda r: float(np.median(r["var"][bits == 0])))       # moving clouds look like noise
+    info["noise_from"] = calm["name"]
     good = bits == 0
     for turn in range(3):                                           # neighborhoods from good pixels only, so repeat with the new flags
         x = np.array([neighborhood(im, good, quad, a.sigma) for im in y])
@@ -206,7 +208,7 @@ def main(argv: Sequence[str]) -> int:
             lit[s] = np.nan_to_num(level[s]) >= a.lit * np.nanmedian(level[s & good])
         lit = ndimage.binary_opening(lit, iterations=5)
         slope, zero, rms = fit(y, x, np.isfinite(x) & (x < limit))
-        noise = np.sqrt(np.mean([r["var"] for r in S if r["exptime"] == max(t["exptime"] for t in S)], axis=0))
+        noise = np.sqrt(calm["var"])
         bits &= badpix.BITS["HIGH_DARK"]
         ok = lit & np.isfinite(slope)
         bits[lit & ~np.isfinite(slope)] |= badpix.BITS["LOW_RESP"]
