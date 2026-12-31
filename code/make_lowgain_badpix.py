@@ -21,7 +21,7 @@ gnomic_badpix_<tag>.fits
     ``--dark-adu``), 16 NOISY (noise between neighboring images of the calmest sky file above ``--nsig`` robust sigma), 32 LOW_RESP,
     64 HIGH_RESP (slope of the fit over that of the pixels around), 128 UNSTABLE (scatter about the fit above ``--nsig`` robust sigma and
     ``--rms-ratio`` times that of the pixels around). Zero outside the subframe. Where the sky level varies by less than ``--min-range``,
-    pixels are judged by the dark alone.
+    and in the border of ``--margin`` px around the rest, pixels are judged by the dark alone.
 lowgain_response_<tag>.fits
     float32, shape (3, 2048, 2048): slope over that of the pixels around, intercept (ADU) and rms scatter about the fit (ADU); NaN where not measured.
 badpix_<tag>.png, badpix_<tag>.json
@@ -202,6 +202,7 @@ def main(argv: Sequence[str]) -> int:
     ap.add_argument("--nsig", type=float, default=7.0)
     ap.add_argument("--top", type=float, default=0.8, help="highest neighborhood level fitted, share of the quadrant's saturation level")
     ap.add_argument("--min-range", type=float, default=800.0, help="least range of the neighborhood level for a fit, ADU")
+    ap.add_argument("--margin", type=int, default=15, help="border of that area judged by the dark alone, px")
     ap.add_argument("--rms-ratio", type=float, default=3.0, help="UNSTABLE needs this many times the scatter of the pixels around")
     ap.add_argument("--half", type=int, default=4, help="half width of the square of pixels around, px")
     a = ap.parse_args(argv)
@@ -229,7 +230,7 @@ def main(argv: Sequence[str]) -> int:
     for q in QUADS:
         limit[quad == q] = a.top * sat[q]
     info: Dict = {"saturation_adu": sat, "points": int(len(y)), "thresholds": {k: getattr(a, k) for k in
-                  ("dark_adu", "low_resp", "high_resp", "nsig", "sigma", "top", "min_range", "rms_ratio", "half", "block")}, "cuts": {}}
+                  ("dark_adu", "low_resp", "high_resp", "nsig", "sigma", "top", "min_range", "margin", "rms_ratio", "half", "block")}, "cuts": {}}
     calm = min(S, key=lambda r: float(np.median(r["var"][bits == 0])))       # moving clouds look like noise
     info["noise_from"] = calm["name"]
     good = bits == 0
@@ -237,10 +238,11 @@ def main(argv: Sequence[str]) -> int:
         x = np.array([neighborhood(im, good, quad, a.sigma) for im in y])
         use = np.isfinite(x) & (x < limit) & (x > 100)               # not where good pixels clip at zero
         span = np.where(use, x, -np.inf).max(0) - np.where(use, x, np.inf).min(0)
-        lit = ndimage.binary_opening(span >= a.min_range, iterations=5)
+        field = ndimage.binary_opening(span >= a.min_range, iterations=5)
+        lit = ndimage.binary_erosion(field, iterations=a.margin)      # the squares are one-sided at the border
         slope, zero, rms = fit(y, x, use)
-        slope /= local_median(slope, good & lit, a.half)
-        around = local_median(rms, good & lit, a.half)
+        slope /= np.where(field, local_median(slope, good & field, a.half), np.nan)
+        around = local_median(rms, good & field, a.half)
         noise = np.sqrt(calm["var"])
         bits &= badpix.BITS["HIGH_DARK"]
         ok = lit & np.isfinite(slope)
