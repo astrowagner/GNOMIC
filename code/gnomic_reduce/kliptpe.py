@@ -36,14 +36,17 @@ Usage
     klip-tpe-gnomic REDUCTION [--tag TAG] [--workers N] [--resume] [--smoke] [--no-show]
                     [--sides SX DX] [--ann-arcsec 0 0.7 1.5 ...] [--n-iter N ...] [--n-init N ...]
                     [--comb-type search|nwadi|mean|median] [--mean-sub search|none|spatial|temporal|both]
-                    [--link NAME ...] [--filter-min PX] [--filter-max PX] [--use-contrast C ...] [--pxscale S] [--lam M] [--dry-run] [-- KLIP-TPE OPTIONS]
+                    [--link NAME ...] [--pixel-bin N] [--n-remeasure N] [--filter-min PX] [--filter-max PX] [--use-contrast C ...] [--pxscale S] [--lam M] [--dry-run] [-- KLIP-TPE OPTIONS]
 
 ``REDUCTION`` is a finished ``reduce-gnomic`` output folder, such as ``Procyon_UT20261219``. The run
 goes to ``REDUCTION/klip_tpe/run_<REDUCTION's name>_<TAG>``, so that the live window, which KLIP-TPE
 titles with the run folder's name, names the target. ``--smoke`` makes a 6-evaluation test of the
 first annulus in ``smoke_...``, and ``--resume`` goes on with the run from its checkpoint, in the
 search space that it started with (also one
-named ``run_<TAG>``, as runs were before 2026-12-23). A list
+named ``run_<TAG>``, as runs were before 2026-12-23). ``--pixel-bin 5``
+averages blocks of 5 x 5 px before KLIP: GNOMIC's PSF is 27 px wide, so native pixels hold little but noise that the image's scale
+does not need, and cost time. All options stay in native pixels. ``--n-remeasure`` is the number of injections that a trial's
+score averages. A list
 of ``--n-iter``, ``--n-init`` or ``--use-contrast`` shorter than the annuli repeats its last value.
 Options after
 ``--`` go to klip-tpe unchanged, after this command's own.
@@ -132,8 +135,46 @@ def star_offsets(cube: np.ndarray, center: Tuple[float, float], radius: float = 
     return out
 
 
+def bin_pixels(data: np.ndarray, center: Tuple[float, float], size: int) -> Tuple[np.ndarray, Tuple[float, float]]:
+    """Average blocks of pixels, with the star's pixel in the middle of a block.
+
+    Parameters
+    ----------
+    data : ndarray, shape (..., ny, nx)
+        Images. Rows and columns that do not fill a block at the edges are left out.
+    center : tuple of float
+        Star's position (x, y), px.
+    size : int
+        Side of the blocks, px, odd.
+
+    Returns
+    -------
+    binned : ndarray, shape (..., my, mx)
+        Means of the finite pixels, NaN where more than half of a block has no data.
+    center : tuple of float
+        Star's position in the binned images, px.
+    """
+    if size < 1 or size % 2 == 0:
+        raise ValueError(f"blocks of {size} px: the side must be odd")
+    cut, cen = [], []
+    for c, n in zip(center[::-1], data.shape[-2:]):
+        p = int(round(c))
+        lo, hi = (p - size // 2) // size, (n - 1 - p - size // 2) // size               # whole blocks before and after the star's
+        cut.append(slice(p - lo * size - size // 2, p + hi * size + size // 2 + 1))
+        cen.append(lo + (c - p) / size)
+    z = data[(Ellipsis, *cut)]
+    my, mx = z.shape[-2] // size, z.shape[-1] // size
+    z = z.reshape(z.shape[:-2] + (my, size, mx, size))
+    good = np.isfinite(z)
+    n = good.sum(axis=(-3, -1))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        out = np.where(good, z, 0).sum(axis=(-3, -1), dtype=np.float64) / n
+    out[2 * n < size * size] = np.nan
+    return out.astype(data.dtype), (cen[1], cen[0])
+
+
 def load_side(cube_path: str, angles_path: str, psf_path: str, name: str, pxscale: float = PXSCALE,
-              angle_sign: float = 1.0, log=print):
+              angle_sign: float = 1.0, log=print, pixel_bin: int = 1):
     """Load one aperture's products as a KLIP-TPE dataset.
 
     Parameters
@@ -148,11 +189,13 @@ def load_side(cube_path: str, angles_path: str, psf_path: str, name: str, pxscal
     name : str
         Partition name.
     pxscale : float, default PXSCALE
-        Plate scale, arcsec per px, for the PSF box.
+        Plate scale of the products, arcsec per px, for the PSF box.
     angle_sign : float, default 1
         Factor on the angles. +1: KLIP-TPE derotates counterclockwise by the angle.
     log : callable, default print
         Progress output.
+    pixel_bin : int, default 1
+        Side of the blocks of pixels averaged (:func:`bin_pixels`), odd.
 
     Returns
     -------
@@ -186,6 +229,10 @@ def load_side(cube_path: str, angles_path: str, psf_path: str, name: str, pxscal
     if not keep.any():
         raise ValueError(f"{name}: no frame has its star within {MAX_OFFSET_PX} px of {cen}")
     psf = np.asarray(fits.getdata(psf_path), float)
+    if pixel_bin > 1:
+        cube, _ = bin_pixels(cube, cen, pixel_bin)
+        psf, cen = bin_pixels(psf, cen, pixel_bin)
+        pxscale = pxscale * pixel_bin
     h2 = int(round(PSF_HALF_ARCSEC / pxscale))
     x0, y0 = int(round(cen[0] + 0.5)) - h2, int(round(cen[1] + 0.5)) - h2
     psf = psf[y0:y0 + 2 * h2, x0:x0 + 2 * h2]
@@ -195,7 +242,7 @@ def load_side(cube_path: str, angles_path: str, psf_path: str, name: str, pxscal
                            tags={k: v[keep] for k, v in tags.items()},
                            meta={"psf_center": (cen[0] - x0, cen[1] - y0), "source": os.path.basename(cube_path)})
     log(f"  {name}: {int(keep.sum())} of {keep.size} binned frames (star at most {off[keep].max():.1f} px off), "
-        f"reduce_nomic frame tags, PSF box {2 * h2} px")
+        f"reduce_nomic frame tags, PSF box {2 * h2} px" + (f", pixels binned {pixel_bin} x {pixel_bin}" if pixel_bin > 1 else ""))
     return ds
 
 
@@ -249,7 +296,7 @@ def filter_range(pxscale: float, filter_min: Optional[int] = None, filter_max: O
 
 
 def install(pxscale: float, comb_type: Optional[str] = None, filter_max: Optional[int] = None, filter_min: Optional[int] = None,
-            links: Optional[Sequence[str]] = None) -> None:
+            links: Optional[Sequence[str]] = None, pixel_bin: int = 1) -> None:
     """Make this process's ``klip-tpe generic`` read GNOMIC reductions.
 
     Parameters
@@ -263,6 +310,8 @@ def install(pxscale: float, comb_type: Optional[str] = None, filter_max: Optiona
         Widest and narrowest high-pass searched, px (:func:`filter_range`).
     links : sequence of str or None, default None
         Parameters with one value for all partitions of a trial. None leaves KLIP-TPE's own, or a resumed run's.
+    pixel_bin : int, default 1
+        Side of the blocks of pixels averaged before KLIP, px. ``pxscale`` and the filter widths stay in the products' pixels.
 
     Returns
     -------
@@ -289,7 +338,7 @@ def install(pxscale: float, comb_type: Optional[str] = None, filter_max: Optiona
     def load_cube(cube, angles, psf=None, name="data", **kw):
         """``generic.load_cube``, with reduce_nomic's products read by ``load_side``."""
         if isinstance(cube, str) and CUBE_NAME.match(cube):
-            return load_side(cube, angles, psf, name, pxscale, kw.get("angle_sign", 1.0))
+            return load_side(cube, angles, psf, name, pxscale, kw.get("angle_sign", 1.0), pixel_bin=pixel_bin)
         return plain_load(cube, angles, psf=psf, name=name, **kw)
 
     def make_space(reducer, *args, **kw):
@@ -300,7 +349,7 @@ def install(pxscale: float, comb_type: Optional[str] = None, filter_max: Optiona
         if comb_type in COMB_TYPES:
             kw["pin"] = dict(kw.get("pin") or {}, comb_type=comb_type)
         space = plain_space(reducer, *args, **kw)
-        lo, start, hi = filter_range(pxscale, filter_min, filter_max)
+        lo, start, hi = (max(int(round(v / pixel_bin)), 1) for v in filter_range(pxscale, filter_min, filter_max))
         for p in space.params:
             if p.name == "filter" or p.name.startswith("filter_"):
                 p.lo, p.default, p.hi = type(p.lo)(lo), type(p.default)(start), type(p.hi)(hi)
@@ -407,6 +456,29 @@ def annuli(half: int, pxscale: float, filter_max: Optional[int] = None) -> List[
     return edges
 
 
+def saved_pixel_bin(run_dir: str, pxscale: float) -> int:
+    """Return the pixel binning that a run was started with, from its plate scale.
+
+    Parameters
+    ----------
+    run_dir : str
+        Run folder.
+    pxscale : float
+        Plate scale of the products, arcsec per px.
+
+    Returns
+    -------
+    size : int
+        Side of the blocks, px; 1 when the run does not record its plate scale.
+    """
+    try:
+        with open(os.path.join(run_dir, "run_setup.txt")) as fh:
+            found = re.search(r"^pxscale / fwhm\(px\) : ([0-9.eE+-]+)", fh.read(), re.M)
+    except FileNotFoundError:
+        found = None
+    return max(int(round(float(found.group(1)) / pxscale)), 1) if found else 1
+
+
 def fill(values: Sequence, n: int) -> List:
     """Repeat a list's last value up to a length.
 
@@ -459,6 +531,8 @@ def main(argv: Sequence[str]) -> int:
     ap.add_argument("--mean-sub", choices=("search",) + MEAN_SUBS, default="search")
     ap.add_argument("--link", nargs="*", choices=("bin", "n_ang", "filter", "angsep", "anglemax", "corr_thresh", "noise_max", "coronoise_max",
                                                   "k_klip", "mean_sub", "comb_type"), default=list(LINKS))
+    ap.add_argument("--pixel-bin", type=int, choices=(1, 3, 5, 7), default=1)
+    ap.add_argument("--n-remeasure", type=int, default=3)
     ap.add_argument("--filter-min", type=int)
     ap.add_argument("--filter-max", type=int)
     ap.add_argument("--use-contrast", type=float, nargs="+")
@@ -493,17 +567,21 @@ def main(argv: Sequence[str]) -> int:
         print(f"{run_dir} exists; use --resume to go on with it, or another --tag", file=sys.stderr)
         return 2
     show = [] if a.no_show else ["--show"]
+    nbin = saved_pixel_bin(run_dir, a.pxscale) if a.resume else a.pixel_bin
+    for key, scale in (("--pxscale", nbin), ("--fwhm-px", 1.0 / nbin)):
+        i = data.index(key) + 1
+        data[i] = f"{float(data[i]) * scale:.6g}"
     if a.resume:
         cmd = ["resume", "--instrument", "generic"] + data + ["--workers", a.workers, "--run-dir", run_dir] + show
     else:
         from astropy.io import fits
         half = int(fits.getheader(data[1])["NAXIS1"]) // 2
-        edges = [e / a.pxscale for e in (a.ann_arcsec or annuli(half, a.pxscale, a.filter_max))]
+        edges = [e / (a.pxscale * nbin) for e in (a.ann_arcsec or annuli(half, a.pxscale, a.filter_max))]
         n_iter, n_init = ([str(v) for v in fill(q, len(edges) - 1)] for q in (a.n_iter, a.n_init))
         if a.smoke:
             edges, n_iter, n_init = edges[:2], ["6"], ["4"]
         cmd = (["generic"] + data + ["--ann-edges"] + [f"{e:.2f}" for e in edges] + ["--n-iter"] + n_iter
-               + ["--n-init"] + n_init + ["--n-remeasure", "3", "--min-coverage", "0.4", "--edge-padding", "all",
+               + ["--n-init"] + n_init + ["--n-remeasure", str(a.n_remeasure), "--min-coverage", "0.4", "--edge-padding", "all",
                   "--mean-sub", a.mean_sub])
         if a.use_contrast:
             cmd += ["--use-contrast"] + [f"{c:g}" for c in fill(a.use_contrast, len(edges) - 1)]
@@ -520,7 +598,7 @@ def main(argv: Sequence[str]) -> int:
     except ImportError as exc:
         print(f"klip-tpe is not installed here ({exc}); see the README's KLIP-TPE section", file=sys.stderr)
         return 2
-    install(a.pxscale, None if a.resume else a.comb_type, a.filter_max, a.filter_min, None if a.resume else a.link)
+    install(a.pxscale, None if a.resume else a.comb_type, a.filter_max, a.filter_min, None if a.resume else a.link, nbin)
     sys.argv = ["klip-tpe"] + cmd
     out = cli.main(cmd)
     return int(out or 0)
