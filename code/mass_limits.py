@@ -51,6 +51,8 @@ MASSES = (1, 2, 5, 13, 30, 50, 65, 80)
 EXPOSURE, SEP_TIME = 12579 / 2 / 3600, 2.0
 """float : exposure time behind the limits (hr, both apertures together on the star) and the separation (arcsec) that stands for the
 background limit."""
+MAX_HOURS = 100.0
+"""float : longest exposure time (hr) of the companions drawn."""
 T_GRID = (201.0, 2395.0)
 """tuple of float : range of Teff (K) taken from the atmosphere grids."""
 FLUX, T_STAR, THETA = 4.2, 9377.0, 1.149
@@ -384,7 +386,7 @@ def exposure(curve, c):
 
 
 def draw(path, curve, adi, tracks, surface):
-    """Draw the contrast limits beside the contrasts of companions, one panel for each age.
+    """Draw the contrast limits beside the contrasts of companions within reach of MAX_HOURS, one panel for each age.
 
     Parameters
     ----------
@@ -406,17 +408,17 @@ def draw(path, curve, adi, tracks, surface):
         ax.semilogy(*np.array(adi).T, "o-", color="black", ms=2.5, lw=1.1, label="Classical ADI, 5σ")
         ax.semilogy(*np.array(curve).T, "s-", color="#d95f02", ms=2.5, lw=1.6, label="KLIP-TPE, 5σ")
         q = at_masses(track, MASSES)
-        both, inner = (np.array([contrast(q, surface, x, None, h) for x in sep]) for h in (True, False))
         hours = exposure(curve, contrast(q, surface, SEP_TIME))
-        for k, y in enumerate(10 ** spread(np.log10(both[-1]), 0.33)):
+        q, hours = q[hours <= MAX_HOURS], hours[hours <= MAX_HOURS]
+        both = np.array([contrast(q, surface, x) for x in sep])
+        for k, y in enumerate(10 ** spread(np.log10(both[-1]), 0.18)):
             m = int(q[k, 0])
-            ax.semilogy(sep, both[:, k], color=color[m], lw=1.3, label="Companions, Internal + Stellar Heat" if m == 5 else None)
-            ax.semilogy(sep, inner[:, k], color=color[m], lw=1, ls=":", label="Companions, Internal Heat Only" if m == 5 else None)
+            ax.semilogy(sep, both[:, k], color=color[m], lw=1.3, label="Companions, Clear Atmospheres" if m == 50 else None)
             for x, t in zip((5.1, 6.9, 8.5, 10.15), (f"{m}", f"{q[k, 1]:.0f}", f"{radius(m, q[k, 2]) / R_JUP:.2f}", duration(hours[k]))):
                 ax.text(x, y, t, color=text[m], ha="right", va="center", fontsize=7)
         for x, t in zip((5.2, 6.9, 8.55, 10.2), ("$M$\n($M_{\\rm J}$)", "$T_{\\rm int}$\n(K)", "$R$\n($R_{\\rm J}$)", "$t_{\\rm exp}$\n(hr)")):
-            ax.text(x, 1.8e-3, t, ha="right", va="bottom", fontsize=7)
-        ax.set(title=f"{age * 1000:.0f} Myr" if age < 1 else f"{age:.0f} Gyr", xlim=(0.2, 10.4), ylim=(1e-8, 1e-1), xticks=(1, 2, 3, 4))
+            ax.text(x, 1.1e-3, t, ha="right", va="bottom", fontsize=7)
+        ax.set(title=f"{age * 1000:.0f} Myr" if age < 1 else f"{age:.0f} Gyr", xlim=(0.2, 10.4), ylim=(2e-5, 1e-1), xticks=(1, 2, 3, 4))
         ax.grid(alpha=0.25, lw=0.5)
     axes[0].set_ylabel("N′ Contrast")
     axes[len(axes) // 2].set_xlabel("Separation (Arcsec)")
