@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draw Merak's N' limits, kept in mJy, beside companions of 15 nearby stars, one panel for each star.
+"""Draw GNOMIC's N' limits from Merak, kept in mJy, beside companions of 15 nearby stars, one panel for each star.
 
 Usage
 -----
@@ -50,6 +50,15 @@ SUN_AGE = 4.57
 """float : age of the planets in LIGHT, Gyr."""
 INNER = 1.0
 """float : closest separation (arcsec) at which exposure times and masses reached are taken."""
+SNR = 3.0
+"""float : S/N of the limits, exposure times and masses. The limits are the contrast at an S/N of 5 in ``contrast_klip.csv`` (corrected for
+lost companion light, without the factor for the small number of apertures) times SNR / 5."""
+NEAR = {
+    "α Cen A": ((0.3, 2.2e-4), (0.4, 1.11e-4), (0.5, 9.1e-5), (0.6, 3.6e-5), (0.8, 1.10e-5), (1.0, 3.9e-6), (1.25, 2.6e-6), (1.5, 3.1e-6)),
+    "α Cen B": ((0.3, 3.3e-4), (0.4, 2.46e-4), (0.5, 1.76e-4), (0.6, 8.9e-5), (0.8, 1.81e-5), (1.0, 7.4e-6), (1.25, 8.6e-6), (1.5, 6.2e-6)),
+}
+"""dict of str to tuple : separation (arcsec) and contrast at an S/N of 3 that NEAR reached in 77 hr on the VLT, from injected planets.
+Traced from Figure 4 of Wagner et al. 2021, Nature Communications 12, 922 (CC BY 4.0), good to about 3%."""
 YLIM = (1e-7, 2e-1)
 """tuple of float : contrast range of all panels."""
 GAP = 0.43
@@ -230,12 +239,12 @@ def best(star, rows, planets, curve):
     planets : Planets
         Flux model.
     curve : ndarray, shape (k, 2)
-        Separation (arcsec) and 5 sigma contrast reached in EXPOSURE hours.
+        Separation (arcsec) and contrast at an S/N of SNR reached in EXPOSURE hours.
 
     Returns
     -------
     hours, sep : ndarray, shape (m,)
-        Exposure time for 5 sigma (hr) and the separation (arcsec, INNER or more) at which it is shortest.
+        Exposure time for an S/N of SNR (hr) and the separation (arcsec, INNER or more) at which it is shortest.
     """
     x = np.r_[INNER, curve[curve[:, 0] > INNER, 0]]
     level = 10 ** np.interp(x, curve[:, 0], np.log10(curve[:, 1]))
@@ -256,7 +265,7 @@ def reached(star, track, planets, curve, hours):
     planets : Planets
         Flux model.
     curve : ndarray, shape (k, 2)
-        Separation (arcsec) and 5 sigma contrast reached in EXPOSURE hours.
+        Separation (arcsec) and contrast at an S/N of SNR reached in EXPOSURE hours.
     hours : float
         Exposure time, hr.
 
@@ -288,7 +297,7 @@ def choose(star, track, planets, curve):
     planets : Planets
         Flux model.
     curve : ndarray, shape (k, 2)
-        Separation (arcsec) and 5 sigma contrast reached in EXPOSURE hours.
+        Separation (arcsec) and contrast at an S/N of SNR reached in EXPOSURE hours.
 
     Returns
     -------
@@ -323,8 +332,10 @@ def draw(path, panels, planets):
     places = (5.35, 6.5, 7.75, 9.05)
     for i, (ax, (target, star, curve, rows)) in enumerate(zip(axes.flat, panels)):
         x, c = curve.T
-        ax.semilogy(x, c, "-", color="#d95f02", lw=1.6, label="GNOMIC Limit From Merak, Same mJy, 5σ")
+        ax.semilogy(x, c, "-", color="#d95f02", lw=1.6, label=f"GNOMIC Limit From Merak, Same mJy, S/N = {SNR:g}")
         ax.semilogy(x, c * np.sqrt(ml.EXPOSURE / ml.MAX_HOURS), "--", color="#d95f02", lw=1.2, label=f"Scaled to {ml.MAX_HOURS:.0f} hr")
+        if target.name in NEAR:
+            ax.semilogy(*np.array(NEAR[target.name]).T, "-", color="black", lw=1.4, zorder=4, label="NEAR (VLT), 77 hr, S/N = 3")
         both = np.array([planets.contrast(star, rows, q) for q in sep])
         hours, where = best(star, rows, planets, curve)
         floor = np.log10(YLIM[0]) + 0.25
@@ -357,7 +368,7 @@ def draw(path, panels, planets):
     for ax in axes[:, 0]:
         ax.set_ylabel("N′ Contrast")
     handles = {t: h for ax in axes.flat for h, t in zip(*ax.get_legend_handles_labels())}
-    fig.legend(handles.values(), handles.keys(), loc="outside lower center", ncols=3, fontsize=7)
+    fig.legend(handles.values(), handles.keys(), loc="outside lower center", ncols=2, fontsize=7)
     fig.savefig(path, dpi=300)
     plt.close(fig)
 
@@ -389,7 +400,7 @@ def main(argv):
         body = black_body(t.theta, t.teff)
         flux = t.flux or BLACK_BODY * body
         star = ml.Star(t.name, t.distance, flux, t.teff, t.theta, (t.age,), (t.age,), MASSES, {}, YLIM, 0.0, ())
-        curve = np.array([(float(q["sep_arcsec"]), merak / flux * float(q["contrast_5sigma"])) for q in read(klip)])
+        curve = np.array([(float(q["sep_arcsec"]), merak / flux * SNR / 5 * float(q["contrast_snr5"])) for q in read(klip)])
         rows = choose(star, track(t.age), planets, curve)
         panels.append((t, star, curve, rows))
         row = {"star": t.name, "distance_pc": t.distance, "teff_k": t.teff, "theta_mas": t.theta, "flux_jy": flux,
