@@ -45,6 +45,8 @@ FSED, T_CLOUDS = 2, 1300.0
 """int, float : settling parameter of the clouds, as in the evolution table, and the temperature (K) below which none are counted."""
 MSUN_MJUP = 1047.35
 """float : solar mass, in Jupiter masses."""
+R_JUP = 7.1492e7
+"""float : Jupiter's equatorial radius, m."""
 NODES = {"F1000W": 9.95, "F1065C": 10.575, "F1130W": 11.31, "F1280W": 12.81}
 """dict : effective wavelengths of the JWST filters used, um."""
 
@@ -276,7 +278,10 @@ def main(argv):
     for s, c in curve:
         row = {"sep_arcsec": s, "sep_au": s * DISTANCE, "contrast_5sigma": c, "flux_mjy": c * FLUX * 1000, "teq_k": float(equilibrium(s))}
         for name, track, cl, k in (("clear", tc, None, 1), ("cloudy", td, clouds, 1), ("clear_internal_only", tc, None, 0)):
-            row["mass_" + name] = limit(c, contrast(track, surface, s, cl, bool(k)), track[:, 0])
+            m = row["mass_" + name] = limit(c, contrast(track, surface, s, cl, bool(k)), track[:, 0])
+            if k:                                                                           # temperature and radius of a companion at the limit
+                t, r = (np.interp(m, track[:, 0], q) for q in (track[:, 1], radius(track[:, 0], track[:, 2]) / R_JUP))
+                row["teff_k_" + name], row["radius_rjup_" + name] = ((t ** 4 + row["teq_k"] ** 4) ** 0.25, r) if np.isfinite(m) else (np.nan, np.nan)
         for name, a in (("young", AGE - AGE_ERROR), ("old", AGE + AGE_ERROR)):
             t = at_age(clear, a)
             row["mass_clear_" + name] = limit(c, contrast(t, surface, s), t[:, 0])
@@ -291,21 +296,28 @@ def main(argv):
     at = lambda s, heat=True, track=tc, cl=None: contrast(pick(track), surface, s, cl, heat)
     both, inner = np.array([at(s) for s in sep]), np.array([at(s, False) for s in sep])
     num = {"heaviest_in_grid": {"clear": float(tc[np.isfinite(contrast(tc, surface, 2)), 0].max()), "cloudy": float(td[np.isfinite(contrast(td, surface, 2, clouds)), 0].max())},
-           "tint_k": {str(m): float(np.interp(m, tc[:, 0], tc[:, 1])) for m in masses},
+           "tint_k": {str(m): float(t) for m, t in zip(masses, pick(tc)[:, 1])},
+           "radius_rjup": {str(m): float(r) for m, r in zip(masses, radius(pick(tc)[:, 0], pick(tc)[:, 2]) / R_JUP)},
+           "tint_k_cloudy": {str(m): float(t) for m, t in zip(masses, pick(td)[:, 1])},
+           "radius_rjup_cloudy": {str(m): float(r) for m, r in zip(masses, radius(pick(td)[:, 0], pick(td)[:, 2]) / R_JUP)},
            "contrast_and_heating": {str(s): {str(m): [float(a), float(a / b - 1)] for m, a, b in zip(masses, at(s), at(s, False))} for s in (0.58, 1.10, 1.85, 3.25)},
            "contrast_cloudy_1.85": {str(m): float(a) for m, a in zip(masses, at(1.85, True, td, clouds))},
            "teq_k": {str(s): float(equilibrium(s)) for s in (0.35, 0.58, 1.10, 1.85, 3.25, 3.85)}}
     with open(os.path.join(out, "mass_numbers.json"), "w") as fh:
         json.dump(num, fh, indent=1)
     plt = style()
-    fig, ax = plt.subplots(1, 2, figsize=(7.2, 3.3), layout="constrained")
+    fig, ax = plt.subplots(1, 2, figsize=(7.2, 3.3), layout="constrained", width_ratios=(1.35, 1))
     ax[0].semilogy(*np.array(adi).T, "o-", color="black", ms=3, lw=1.2, label="Classical ADI, 5σ")
     ax[0].semilogy(*np.array(curve).T, "s-", color="#d95f02", ms=3, lw=1.8, label="KLIP-TPE, 5σ")
     for k, (m, col) in enumerate(zip(masses, plt.get_cmap("viridis")(np.linspace(0, 0.85, len(masses))))):
         ax[0].semilogy(sep, both[:, k], color=col, lw=1.3, label="Companions, Internal + Stellar Heat" if k == 2 else None)
         ax[0].semilogy(sep, inner[:, k], color=col, lw=1, ls=":", label="Companions, Internal Heat Only" if k == 2 else None)
-        ax[0].text(4.02, both[-1, k] * {65: 1.3, 50: 0.95, 30: 0.8}.get(m, 1), f"{m}" + (r" $M_{\rm Jup}$" if m == 65 else ""), color=col, va="center", fontsize=7)
-    ax[0].set(xlabel="Separation (Arcsec)", ylabel="N′ Contrast", xlim=(0.25, 4.85), ylim=(1e-7, 1e-1))
+        y = both[-1, k] * {65: 1.35, 50: 0.95, 30: 0.72, 13: 0.9}.get(m, 1)
+        for x, q in zip((4.45, 5.3, 6.1), (f"{m}", f"{num['tint_k'][str(m)]:.0f}", f"{num['radius_rjup'][str(m)]:.2f}")):
+            ax[0].text(x, y, q, color=col if m < 65 else "#4f9a10", ha="right", va="center", fontsize=7)
+    for x, q in zip((4.45, 5.3, 6.1), ("$M$\n($M_{\\rm Jup}$)", "$T_{\\rm int}$\n(K)", "$R$\n($R_{\\rm Jup}$)")):
+        ax[0].text(x + 0.05, 4.2e-4, q, ha="right", va="bottom", fontsize=7)
+    ax[0].set(xlabel="Separation (Arcsec)", ylabel="N′ Contrast", xlim=(0.25, 6.3), ylim=(1e-7, 1e-1), xticks=(1, 2, 3, 4))
     ax[0].legend(fontsize=7, loc="upper right")
     top = 90
     for name, col, mk, lab in (("clear", "#31688e", "o", "Clear Atmospheres"), ("cloudy", "#d95f02", "s", "Cloudy Atmospheres")):
