@@ -8,18 +8,25 @@ Usage
 ``TABLES`` and ``CONTRAST_KLIP_CSV`` are those of ``mass_limits.py``, which has the method. Writes to ``OUT``:
 
 - ``fig_mass_survey.png``: the panels.
-- ``mass_survey_stars.csv``: the values adopted for each star, and the masses reached in EXPOSURE and in MAX_HOURS hours at the ages
-  adopted and at the ends of the range of ages.
-- ``mass_survey_companions.csv``: the companions drawn, with temperatures, radii, contrasts and exposure times.
+- ``mass_survey_stars.csv``: the values adopted for each star, and the lightest companions reached in EXPOSURE ("now") and in MAX_HOURS
+  hours: masses at the age adopted and at the ends of the range of ages, and radii, temperatures and separations at the age adopted.
+- ``mass_survey_companions.csv``: the companions drawn, with radii, temperatures, contrasts and exposure times at the best separation.
 
 Notes
 -----
 The stars' N' fluxes set the contrast axis only. Masses and exposure times follow from the limits in mJy and do not depend on them.
 
-The companions have the internal heat of their age and the star's light at the projected separation, for a Bond albedo of 0.3. Around the
-nearest and the brightest stars, the light sets the temperature of the lightest companions, so their lines rise toward the star.
+A companion has Teff^4 = Tint^4 + Teq^4, with the internal heat of its mass and age and the star's light at the projected separation, for a
+Bond albedo of 0.3. The internal heat comes out as in the cloudless, isolated atmospheres of Sonora Bobcat, which emit 0.25 to 0.5 of a
+black body in N' below 500 K. The star's heat comes out as a black body, as in the models of NEAR (Wagner et al. 2021), because light
+absorbed from above flattens the temperature gradient that makes the deep absorption. So a self-luminous companion follows Bobcat, and the
+flux of a planet that the star heats depends on its radius and Teq alone.
 
-Where a companion of the lowest mass in the evolution tables takes less than MAX_HOURS, that companion is the last one drawn.
+Below the lightest mass of the tables, radius and internal heat follow Saturn and Neptune (``LIGHT``), joined by straight lines in log mass.
+Their internal heat changes with age like that of the lightest mass in the tables.
+
+Exposure times and the masses reached are those at the best separation, 1 arcsec or more from the star: 1.85 arcsec for a self-luminous
+companion, closer for one heated by the star.
 """
 import csv
 import os
@@ -27,6 +34,7 @@ import sys
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.optimize import brentq
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mass_limits as ml  # noqa: E402
@@ -34,11 +42,19 @@ import mass_limits as ml  # noqa: E402
 BLACK_BODY = 0.89
 """float : N' flux over that of a black body of the star's diameter and Teff at 11.1 um: the median of the nine stars below whose published
 flux is used. Applied to stars without a published flux, and to Altair, whose 21.6 Jy (Ertel et al. 2020) is only 0.67 of its black body."""
-MASSES = (80, 60, 40, 30, 20, 13, 10, 7, 5, 3, 2, 1)
+MASSES = (80, 30, 13, 5, 1, 0.3, 3, 60, 7, 2, 20)
 """tuple of float : masses that may be drawn, Jupiter masses, in order of preference after the lightest one."""
-YLIM = (8e-8, 2e-1)
+LIGHT = ((0.0540, 0.346, 52.7), (0.2994, 0.843, 78.0))
+"""tuple of tuple of float : mass (Jupiter masses), radius (Jupiter radii) and Tint (K) of Neptune and Saturn today."""
+SUN_AGE = 4.57
+"""float : age of the planets in LIGHT, Gyr."""
+INNER = 1.0
+"""float : closest separation (arcsec) at which exposure times and masses reached are taken."""
+NEAR = (1.0, 3e-6)
+"""tuple of float : separation (arcsec) and contrast that NEAR reached at alpha Cen A in 77 hr with S/N of about 3 (Wagner et al. 2021)."""
+YLIM = (1e-7, 2e-1)
 """tuple of float : contrast range of all panels."""
-GAP = 0.42
+GAP = 0.43
 """float : smallest distance between two labels, dex."""
 
 
@@ -131,7 +147,138 @@ def black_body(theta, teff, wave=11.1):
     return solid * 2 * 6.62607e-34 * 2.99792e8 / (wave * 1e-6) ** 3 / np.expm1(14387.77 / wave / teff) * 1e26
 
 
-def choose(star, track, surface, curve):
+class Planets:
+    """N' flux of companions heated from inside and by a star.
+
+    Parameters
+    ----------
+    surface : callable
+        Bobcat's surface flux (:func:`mass_limits.bobcat`).
+    average : callable
+        From :func:`mass_limits.band_weights`.
+    """
+
+    def __init__(self, surface, average):
+        self.surface = surface
+        nodes = np.array(list(ml.NODES.values()))
+        self.logt = np.linspace(np.log10(20), np.log10(4000), 800)
+        planck = [np.pi * 3.97289e-25 / (nodes * 1e-6) ** 3 / np.expm1(14387.77 / nodes / 10 ** t) * 1e29 for t in self.logt]
+        self.logb = np.log10(average(np.log10(np.array(planck) + 1e-300)))
+
+    def black(self, t):
+        """Return the log10 N' surface flux (pi B, mJy) of a black body of temperature `t` (K)."""
+        return np.interp(np.log10(t), self.logt, self.logb)
+
+    def temperature(self, star, rows, sep):
+        """Return Teff (K), shape (m,), of companions `rows` (mass, Tint, log g) at the separation `sep` (arcsec)."""
+        return (rows[:, 1] ** 4 + ml.equilibrium(star, sep) ** 4) ** 0.25
+
+    def contrast(self, star, rows, sep):
+        """Return the N' contrast of companions.
+
+        Parameters
+        ----------
+        star : mass_limits.Star
+            The star.
+        rows : ndarray, shape (m, 3)
+            Mass (Jupiter masses), Tint (K) and log g.
+        sep : float
+            Separation, arcsec.
+
+        Returns
+        -------
+        c : ndarray, shape (m,)
+            Contrast.
+        """
+        teff = self.temperature(star, rows, sep)
+        share = (ml.equilibrium(star, sep) / teff) ** 4                                     # of the heat that is the star's
+        inside = 10 ** (self.surface(np.log10(rows[:, 1]), np.maximum(rows[:, 2], 3.0)) - self.black(rows[:, 1]))
+        flux = 10 ** self.black(teff) * (inside * (1 - share) + share)
+        return flux * (ml.radius(rows[:, 0], rows[:, 2]) / (star.distance * 3.0857e16)) ** 2 / (star.flux * 1000)
+
+
+def add_light(track, today):
+    """Continue a track to lighter planets.
+
+    Parameters
+    ----------
+    track : ndarray, shape (m, 3)
+        Mass (Jupiter masses), Tint (K) and log g at one age.
+    today : ndarray, shape (k, 3)
+        The same model's track at SUN_AGE.
+
+    Returns
+    -------
+    longer : ndarray, shape (n, 3)
+        The track from Neptune's mass up.
+    """
+    now = np.interp(track[0, 0], today[:, 0], today[:, 1])                                  # the lightest mass, at the Sun's age
+    m, r, t = np.array(LIGHT).T
+    m, r, t = np.r_[m, track[0, 0]], np.r_[r, ml.radius(track[0, 0], track[0, 2]) / ml.R_JUP], np.r_[t * track[0, 1] / now, track[0, 1]]
+    x = np.geomspace(m[0], m[-1], 60)[:-1]
+    fit = lambda y: 10 ** np.interp(np.log10(x), np.log10(m), np.log10(y))
+    return np.r_[np.c_[x, fit(t), np.log10(100 * 1.26687e17 * x / (fit(r) * ml.R_JUP) ** 2)], track]
+
+
+def best(star, rows, planets, curve):
+    """Return the shortest exposure times of companions, and where.
+
+    Parameters
+    ----------
+    star : mass_limits.Star
+        The star.
+    rows : ndarray, shape (m, 3)
+        Mass, Tint and log g.
+    planets : Planets
+        Flux model.
+    curve : ndarray, shape (k, 2)
+        Separation (arcsec) and 5 sigma contrast reached in EXPOSURE hours.
+
+    Returns
+    -------
+    hours, sep : ndarray, shape (m,)
+        Exposure time for 5 sigma (hr) and the separation (arcsec, INNER or more) at which it is shortest.
+    """
+    x = np.r_[INNER, curve[curve[:, 0] > INNER, 0]]
+    level = 10 ** np.interp(x, curve[:, 0], np.log10(curve[:, 1]))
+    t = np.array([ml.EXPOSURE * (c / planets.contrast(star, rows, q)) ** 2 for q, c in zip(x, level)])
+    k = t.argmin(axis=0)
+    return t[k, np.arange(len(rows))], x[k]
+
+
+def reached(star, track, planets, curve, hours):
+    """Return the lightest companion that an exposure time reaches.
+
+    Parameters
+    ----------
+    star : mass_limits.Star
+        The star.
+    track : ndarray, shape (m, 3)
+        From :func:`add_light`.
+    planets : Planets
+        Flux model.
+    curve : ndarray, shape (k, 2)
+        Separation (arcsec) and 5 sigma contrast reached in EXPOSURE hours.
+    hours : float
+        Exposure time, hr.
+
+    Returns
+    -------
+    row : ndarray, shape (3,)
+        Mass, Tint and log g: above this mass every companion takes less time. NaN if the heaviest takes more.
+    """
+    t = np.log(best(star, track, planets, curve)[0] / hours)
+    if t[-1] > 0:
+        return np.full(3, np.nan)
+    over = np.where(t > 0)[0]
+    if not over.size:
+        return track[0]
+    i = over[-1]
+    at = lambda m: ml.at_masses(track, [m])
+    return at(brentq(lambda m: np.log(best(star, at(m), planets, curve)[0][0] / hours), track[i, 0], track[i + 1, 0]))[0]
+
+
+def choose(star, track, planets, curve):
     """Choose the companions to draw for a star.
 
     Parameters
@@ -139,54 +286,27 @@ def choose(star, track, surface, curve):
     star : mass_limits.Star
         The star.
     track : ndarray, shape (m, 3)
-        Clear track at the star's age (:func:`mass_limits.extend`).
-    surface : callable
-        Bobcat's surface flux (:func:`mass_limits.bobcat`).
-    curve : list of (float, float)
+        From :func:`add_light`, at the star's age.
+    planets : Planets
+        Flux model.
+    curve : ndarray, shape (k, 2)
         Separation (arcsec) and 5 sigma contrast reached in EXPOSURE hours.
 
     Returns
     -------
     rows : ndarray, shape (k, 3)
-        Mass, Tint and log g: the companion that takes MAX_HOURS, or the lightest in the tables, then those of MASSES whose labels fit.
+        Mass, Tint and log g: the lightest companion that MAX_HOURS reaches, then those of MASSES that stand apart from it, seven at most.
     """
-    lowest = track[0, 0]
-    at = lambda m: ml.at_masses(track, [m])
-    c = lambda m: float(ml.contrast(star, at(m), surface, ml.SEP_TIME)[0])
-    first = lowest if ml.exposure(curve, c(lowest)) <= ml.MAX_HOURS else ml.faintest(star, track, surface, curve)
-    picked = [first]
+    picked = [reached(star, track, planets, curve, ml.MAX_HOURS)]
+    level = lambda q: np.log10(planets.contrast(star, q[None], 1.5)[0])
     for m in MASSES:
-        if m > first and all(abs(np.log10(c(m) / c(p))) >= GAP for p in picked):
-            picked.append(m)
-    return np.vstack([at(m) for m in sorted(picked)])
+        q = ml.at_masses(track, [m])[0]
+        if len(picked) < 7 and m > picked[0][0] * 1.15 and all(abs(level(q) - level(p)) > 0.25 for p in picked):
+            picked.append(q)
+    return np.array(sorted(picked, key=lambda q: q[0]))
 
 
-def reached(star, track, surface, curve, hours):
-    """Return the mass that the limit reaches at its deepest point.
-
-    Parameters
-    ----------
-    star : mass_limits.Star
-        The star.
-    track : ndarray, shape (m, 3)
-        Clear track at one age.
-    surface : callable
-        Bobcat's surface flux.
-    curve : list of (float, float)
-        Separation (arcsec) and 5 sigma contrast reached in EXPOSURE hours.
-    hours : float
-        Exposure time to scale the limit to, hr.
-
-    Returns
-    -------
-    mass : float
-        Mass, Jupiter masses. The lowest in the tables stands for that or less.
-    """
-    sep, level = min(curve, key=lambda q: q[1])
-    return ml.limit(level * np.sqrt(ml.EXPOSURE / hours), ml.contrast(star, track, surface, sep), track[:, 0])
-
-
-def draw(path, panels):
+def draw(path, panels, planets):
     """Draw the panels.
 
     Parameters
@@ -194,33 +314,44 @@ def draw(path, panels):
     path : str
         PNG file to write.
     panels : list of tuple
-        For each star its Target, mass_limits.Star, curve, companions (:func:`choose`) and surface flux.
+        For each star its Target, mass_limits.Star, curve and companions (:func:`choose`).
+    planets : Planets
+        Flux model.
     """
     plt = ml.style()
     sep = np.linspace(0.3, 3.95, 60)
     fig, axes = plt.subplots(5, 3, figsize=(7.2, 10.0), layout="constrained", sharex=True, sharey=True)
-    shade = lambda m: plt.get_cmap("viridis")(0.85 * np.clip(np.log10(m / 0.5) / np.log10(160), 0, 1))
-    for i, (ax, (target, star, curve, rows, surface)) in enumerate(zip(axes.flat, panels)):
-        x, c = np.array(curve).T
+    shade = lambda m: plt.get_cmap("viridis")(0.85 * np.clip(np.log10(m / 0.1) / np.log10(800), 0, 1))
+    places = (5.35, 6.5, 7.75, 9.05)
+    for i, (ax, (target, star, curve, rows)) in enumerate(zip(axes.flat, panels)):
+        x, c = curve.T
         ax.semilogy(x, c, "-", color="#d95f02", lw=1.6, label="KLIP-TPE Limit of Merak in mJy, 5σ")
         ax.semilogy(x, c * np.sqrt(ml.EXPOSURE / ml.MAX_HOURS), "--", color="#d95f02", lw=1.2, label=f"Scaled to {ml.MAX_HOURS:.0f} hr")
-        both = np.array([ml.contrast(star, rows, surface, q) for q in sep])
-        hours = ml.exposure(curve, ml.contrast(star, rows, surface, ml.SEP_TIME))
-        for k, y in enumerate(10 ** ml.spread(np.log10(both[-1]), GAP)):
-            m, col = rows[k, 0], shade(rows[k, 0])
-            ax.semilogy(sep, both[:, k], color=col, lw=1.1, label="Companions, Clear Atmospheres" if k == len(rows) - 1 else None)
+        both = np.array([planets.contrast(star, rows, q) for q in sep])
+        hours, where = best(star, rows, planets, curve)
+        floor = np.log10(YLIM[0]) + 0.25
+        y = ml.spread(np.maximum(np.log10(both[-1]), floor) + 1e-3 * np.arange(len(rows)), GAP)
+        for k in range(len(y)):
+            y[k] = max(y[k], floor + k * GAP, y[k - 1] + GAP if k else floor)
+        for k, row in enumerate(rows):
+            m, col = row[0], shade(row[0])
+            ax.semilogy(sep, both[:, k], color=col, lw=1.1, label="Companions" if k == len(rows) - 1 else None)
             dark = tuple(0.8 * q for q in col[:3])
-            ax.text(5.15, y, f"{round(m, 1):g}", color=dark, ha="right", va="center", fontsize=7)
-            ax.text(6.45, y, ml.duration(hours[k]), color=dark, ha="right", va="center", fontsize=7)
-        for q, t in ((5.2, "$M$\n($M_{\\rm J}$)"), (6.5, "$t_{\\rm exp}$\n(hr)")):
-            ax.text(q, 1.3e-1, t, ha="right", va="top", fontsize=7, linespacing=1.0)
+            teff = planets.temperature(star, row[None], where[k])[0]
+            cells = (f"{m:.2f}" if m < 0.995 else f"{round(m, 1):g}", f"{ml.radius(m, row[2]) / ml.R_JUP:.1f}", f"{teff:.0f}", ml.duration(hours[k]))
+            for q, t in zip(places, cells):
+                ax.text(q, 10 ** y[k], t, color=dark, ha="right", va="center", fontsize=6.5)
+        for q, t in zip(places, ("$M$\n($M_{\\rm J}$)", "$R$\n($R_{\\rm J}$)", "$T_{\\rm eff}$\n(K)", "$t_{\\rm exp}$\n(hr)")):
+            ax.text(q, 1.4e-1, t, ha="right", va="top", fontsize=6.5, linespacing=1.0)
+        if target.name == "α Cen A":
+            ax.plot(*NEAR, "*", color="black", ms=6, zorder=5, label="NEAR, 77 hr, S/N of 3")
         when = f"{target.age * 1000:.0f} Myr" if target.age < 1 else f"{target.age:g} Gyr"
         ax.set_title(f"{target.name}, {when}", fontsize=8)
-        ax.set(xlim=(0.2, 6.6), ylim=YLIM, xticks=(1, 2, 3, 4))
+        ax.set(xlim=(0.2, 9.2), ylim=YLIM, xticks=(1, 2, 3, 4))
         ax.grid(alpha=0.25, lw=0.5)
         ax.tick_params(axis="x", top=False)
         top = ax.secondary_xaxis("top", functions=(lambda q, d=star.distance: q * d, lambda q, d=star.distance: q / d))
-        step = next(s for s in (1, 2, 5, 10, 20, 50) if 4 * star.distance / s <= 5.5)
+        step = next(s for s in (1, 2, 3, 5, 10, 15, 25) if 4 * star.distance / s <= 4.5)
         top.set_xticks(np.arange(step, 4.1 * star.distance, step))
         top.tick_params(labelsize=7)
         if i < 3:
@@ -229,7 +360,8 @@ def draw(path, panels):
         ax.set_xlabel("Separation (Arcsec)")
     for ax in axes[:, 0]:
         ax.set_ylabel("N′ Contrast")
-    fig.legend(*axes[0, 0].get_legend_handles_labels(), loc="outside lower center", ncols=3, fontsize=7)
+    handles = {t: h for ax in axes.flat for h, t in zip(*ax.get_legend_handles_labels())}
+    fig.legend(handles.values(), handles.keys(), loc="outside lower center", ncols=4, fontsize=7)
     fig.savefig(path, dpi=300)
     plt.close(fig)
 
@@ -250,36 +382,43 @@ def main(argv):
     tables, klip, out = argv
     p = lambda name: os.path.join(tables, name)
     read = lambda f: list(csv.DictReader(open(f, newline="")))
-    surface, evolution = ml.bobcat(p("evolution_and_photometery.tar.gz"), ml.band_weights(p("n-band_thruput.txt")))
+    average = ml.band_weights(p("n-band_thruput.txt"))
+    surface, evolution = ml.bobcat(p("evolution_and_photometery.tar.gz"), average)
+    planets, today = Planets(surface, average), ml.at_age(evolution, SUN_AGE)
     guide = np.array([[float(r[k]) for k in ("age", "mass", "temperature", "gravity")] for r in read(p("atmo2020.csv"))]) * [1, ml.MSUN_MJUP, 1, 1]
-    track = lambda age: ml.extend(ml.at_age(evolution, age), ml.at_age(guide, age))
+    track = lambda age: add_light(ml.extend(ml.at_age(evolution, age), ml.at_age(guide, age)), today)
     merak = ml.STARS["merak"].flux
     panels, stars, companions = [], [], []
     for t in TARGETS:
         body = black_body(t.theta, t.teff)
         flux = t.flux or BLACK_BODY * body
         star = ml.Star(t.name, t.distance, flux, t.teff, t.theta, (t.age,), (t.age,), MASSES, {}, YLIM, 0.0, ())
-        curve = [(float(q["sep_arcsec"]), merak / flux * float(q["contrast_5sigma"])) for q in read(klip)]
-        rows = choose(star, track(t.age), surface, curve)
-        panels.append((t, star, curve, rows, surface))
+        curve = np.array([(float(q["sep_arcsec"]), merak / flux * float(q["contrast_5sigma"])) for q in read(klip)])
+        rows = choose(star, track(t.age), planets, curve)
+        panels.append((t, star, curve, rows))
         row = {"star": t.name, "distance_pc": t.distance, "teff_k": t.teff, "theta_mas": t.theta, "flux_jy": flux,
                "flux_source": "published" if t.flux else "black body", "flux_over_black_body": flux / body, "age_gyr": t.age,
-               "age_low_gyr": t.ages[0], "age_high_gyr": t.ages[1], "teq_k_at_2as": float(ml.equilibrium(star, ml.SEP_TIME)),
-               "deepest_sep_au": min(curve, key=lambda q: q[1])[0] * t.distance, "deepest_contrast": min(c for _, c in curve)}
+               "age_low_gyr": t.ages[0], "age_high_gyr": t.ages[1]}
         for name, hours in (("now", ml.EXPOSURE), ("100hr", ml.MAX_HOURS)):
             for when, age in (("", t.age), ("_young", t.ages[0]), ("_old", t.ages[1])):
-                row[f"mass_{name}{when}"] = reached(star, track(age), surface, curve, hours)
+                q = reached(star, track(age), planets, curve, hours)
+                row[f"mass_mjup_{name}{when}"] = q[0]
+                if not when:
+                    x = best(star, q[None], planets, curve)[1][0]
+                    row.update({f"radius_rjup_{name}": ml.radius(q[0], q[2]) / ml.R_JUP, f"sep_arcsec_{name}": x, f"sep_au_{name}": x * t.distance,
+                                f"teq_k_{name}": float(ml.equilibrium(star, x)), f"teff_k_{name}": planets.temperature(star, q[None], x)[0]})
         stars.append(row)
-        c = ml.contrast(star, rows, surface, ml.SEP_TIME)
-        for q, x, h in zip(rows, c, ml.exposure(curve, c)):
-            companions.append({"star": t.name, "age_gyr": t.age, "mass_mjup": q[0], "tint_k": q[1], "radius_rjup": ml.radius(q[0], q[2]) / ml.R_JUP,
-                               "teff_k_at_2as": (q[1] ** 4 + row["teq_k_at_2as"] ** 4) ** 0.25, "contrast_at_2as": x, "flux_mjy_at_2as": x * flux * 1000, "exposure_hr": h})
+        for q, h, x in zip(rows, *best(star, rows, planets, curve)):
+            c = planets.contrast(star, q[None], x)[0]
+            companions.append({"star": t.name, "age_gyr": t.age, "mass_mjup": q[0], "radius_rjup": ml.radius(q[0], q[2]) / ml.R_JUP, "tint_k": q[1],
+                               "best_sep_arcsec": x, "best_sep_au": x * t.distance, "teq_k": float(ml.equilibrium(star, x)),
+                               "teff_k": planets.temperature(star, q[None], x)[0], "contrast": c, "flux_mjy": c * flux * 1000, "exposure_hr": h})
     for name, rows in (("stars", stars), ("companions", companions)):
         with open(os.path.join(out, f"mass_survey_{name}.csv"), "w", newline="") as fh:
             w = csv.DictWriter(fh, rows[0].keys())
             w.writeheader()
             w.writerows({k: v if isinstance(v, str) else f"{v:.4g}" for k, v in r.items()} for r in rows)
-    draw(os.path.join(out, "fig_mass_survey.png"), panels)
+    draw(os.path.join(out, "fig_mass_survey.png"), panels, planets)
     return 0
 
 
