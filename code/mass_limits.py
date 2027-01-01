@@ -46,6 +46,8 @@ from gnomic_reduce.figures import style  # noqa: E402
 DISTANCE, AGES, AGE = 24.45, (0.2, 0.4, 1.0), 0.4
 """float, tuple of float, float : distance (pc), the ages (Gyr) computed, which span those published for the Ursa Major group, and the one
 adopted, close to the 414 +/- 23 Myr of Jones et al. (2015)."""
+DRAWN = (0.2, 0.4)
+"""tuple of float : ages (Gyr) drawn, one panel each."""
 MASSES = (1, 2, 5, 13, 30, 50, 65, 80)
 """tuple of int : masses drawn, Jupiter masses."""
 EXPOSURE, SEP_TIME = 12579 / 2 / 3600, 2.0
@@ -403,7 +405,7 @@ def draw(path, curve, adi, tracks, surface):
     sep = np.linspace(0.3, 3.95, 60)
     color = dict(zip(MASSES, plt.get_cmap("viridis")(np.linspace(0, 0.85, len(MASSES)))))
     text = {m: tuple(0.8 * c for c in col[:3]) for m, col in color.items()}                 # darker, to be read on white
-    fig, axes = plt.subplots(1, len(tracks), figsize=(7.2, 3.5), layout="constrained", sharey=True)
+    fig, axes = plt.subplots(1, len(tracks), figsize=(7.2, 3.7), layout="constrained", sharey=True)
     for ax, (age, track) in zip(axes, tracks.items()):
         ax.semilogy(*np.array(adi).T, "o-", color="black", ms=2.5, lw=1.1, label="Classical ADI, 5σ")
         ax.semilogy(*np.array(curve).T, "s-", color="#d95f02", ms=2.5, lw=1.6, label="KLIP-TPE, 5σ")
@@ -414,14 +416,16 @@ def draw(path, curve, adi, tracks, surface):
         for k, y in enumerate(10 ** spread(np.log10(both[-1]), 0.18)):
             m = int(q[k, 0])
             ax.semilogy(sep, both[:, k], color=color[m], lw=1.3, label="Companions, Clear Atmospheres" if m == 50 else None)
-            for x, t in zip((5.1, 6.9, 8.5, 10.15), (f"{m}", f"{q[k, 1]:.0f}", f"{radius(m, q[k, 2]) / R_JUP:.2f}", duration(hours[k]))):
+            for x, t in zip((4.75, 5.65, 6.45, 7.25), (f"{m}", f"{q[k, 1]:.0f}", f"{radius(m, q[k, 2]) / R_JUP:.2f}", duration(hours[k]))):
                 ax.text(x, y, t, color=text[m], ha="right", va="center", fontsize=7)
-        for x, t in zip((5.2, 6.9, 8.55, 10.2), ("$M$\n($M_{\\rm J}$)", "$T_{\\rm int}$\n(K)", "$R$\n($R_{\\rm J}$)", "$t_{\\rm exp}$\n(hr)")):
+        for x, t in zip((4.85, 5.65, 6.5, 7.3), ("$M$\n($M_{\\rm J}$)", "$T_{\\rm int}$\n(K)", "$R$\n($R_{\\rm J}$)", "$t_{\\rm exp}$\n(hr)")):
             ax.text(x, 1.1e-3, t, ha="right", va="bottom", fontsize=7)
-        ax.set(title=f"{age * 1000:.0f} Myr" if age < 1 else f"{age:.0f} Gyr", xlim=(0.2, 10.4), ylim=(2e-5, 1e-1), xticks=(1, 2, 3, 4))
+        ax.set(title=f"{age * 1000:.0f} Myr" if age < 1 else f"{age:.0f} Gyr", xlabel="Separation (Arcsec)", xlim=(0.2, 7.4), ylim=(2e-5, 1e-1), xticks=(1, 2, 3, 4))
         ax.grid(alpha=0.25, lw=0.5)
+        ax.tick_params(axis="x", top=False)
+        top = ax.secondary_xaxis("top", functions=(lambda x: x * DISTANCE, lambda x: x / DISTANCE))
+        top.set(xlabel="Projected Separation (AU)", xticks=(20, 40, 60, 80, 100))
     axes[0].set_ylabel("N′ Contrast")
-    axes[len(axes) // 2].set_xlabel("Separation (Arcsec)")
     fig.legend(*axes[0].get_legend_handles_labels(), loc="outside lower center", ncols=4, fontsize=7)
     fig.savefig(path, dpi=300)
     plt.close(fig)
@@ -482,7 +486,7 @@ def main(argv):
     with open(os.path.join(out, "mass_numbers.json"), "w") as fh:
         clean = lambda x: {k: clean(v) for k, v in x.items()} if isinstance(x, dict) else x if np.isfinite(x) else None
         json.dump(clean(num), fh, indent=1)                                                 # null: outside the grid
-    draw(os.path.join(out, "fig_mass.png"), curve, adi, {a: tracks["clear", a] for a in AGES}, surface)
+    draw(os.path.join(out, "fig_mass.png"), curve, adi, {a: tracks["clear", a] for a in DRAWN}, surface)
     return 0
 
 
