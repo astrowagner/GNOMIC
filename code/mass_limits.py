@@ -107,11 +107,11 @@ STARS = {
     # Teff; the ratio is 0.88 for Merak and eps Eri. Teff, diameter and distance: Korolik et al. 2023. Ages: Mamajek & Hillenbrand 2008 and
     # Di Folco et al. 2004.
     "tau_cet": Star("τ Ceti", 3.652, 7.5, 5320.0, 2.019, (5.8, 10.0), (5.8, 10.0), (1, 2, 5, 10, 13, 15, 20, 30, 50, 65, 80),
-                    {5.8: (8, 9), 10.0: (11, 12)}, (1e-5, 3e-2), 1.1e-2, (2, 4, 6, 8, 10, 12, 14), True),
+                    {5.8: (8, 9), 10.0: (11, 12)}, (5e-6, 4e-2), 1.1e-2, (2, 4, 6, 8, 10, 12, 14), True),
     # Flux: Ertel et al. 2020. Teff, distance and the age of 1.1 Gyr: Sanghi et al. 2026, arXiv:2602.23423. Diameter: from the 0.738 solar
     # radii of Rains et al. 2020. Age of 0.4 Gyr: the low end of 0.4 to 0.8 Gyr, Mamajek & Hillenbrand 2008.
     "eps_eri": Star("ε Eridani", 3.220, 7.4, 5062.0, 2.132, (0.4, 1.1), (0.4, 1.1), (1, 2, 3, 4, 5, 7, 10, 13, 30, 50, 80),
-                    {0.4: (1.5,)}, (1e-5, 3e-2), 1.3e-2, (2, 4, 6, 8, 10, 12), True),
+                    {0.4: (1.5,)}, (5e-6, 4e-2), 1.3e-2, (2, 4, 6, 8, 10, 12), True),
 }
 """dict of str to Star : the stars this script knows."""
 EXPOSURE, SEP_TIME = 12579 / 2 / 3600, 2.0
