@@ -6,7 +6,8 @@ Usage
     python3 mass_limits.py TABLES CONTRAST_KLIP_CSV CONTRAST_CADI_CSV OUT
 
 ``TABLES`` holds ``evolution_and_photometery.tar.gz`` (Sonora Bobcat, Zenodo 5063476), ``photometry.zip`` and ``evolution.zip`` (Sonora
-Diamondback, Zenodo 12735103) and ``n-band_thruput.txt`` (the N' transmission, from github.com/ddefrere/nodrs, input/). The CSV files are
+Diamondback, Zenodo 12735103), ``n-band_thruput.txt`` (the N' transmission, from github.com/ddefrere/nodrs, input/) and ``atmo2020.csv``
+(the evolution of Phillips et al. 2020, A&A 637, A38, from github.com/aburgasser/splat, src/splat/resources/EvolutionaryModels/). The CSV files are
 those of ``merak_figures.py``. Writes ``fig_mass.png``, ``mass_limits.csv`` and ``mass_numbers.json`` to ``OUT``. The star's values are
 the constants below, for Merak.
 
@@ -20,6 +21,13 @@ The N' flux follows from Bobcat's fluxes in the JWST filters F1000W, F1065C, F11
 against log wavelength and averaged over the N' curve by photons. Diamondback has no filter that fits N'; its cloudy atmospheres change
 the flux by the ratio of its cloudy (f_sed = 2) to its clear flux in WISE W3 at the same temperature and gravity, above 1300 K. In the
 evolution they clear between 1300 and 1000 K, depending on gravity; that range lies far below the limits.
+
+Two extensions reach 80 Jupiter masses at all ages. Where a Sonora track ends sooner, it goes on with the relative change of Teff and the
+change of log g along ATMO 2020's, whose last step (75 to 78.6 Jupiter masses) is continued to 80. Outside 200 to 2400 K, the flux is that
+at the nearest temperature in the atmosphere grid times the ratio of the black bodies' fluxes.
+
+The exposure time for a companion of contrast c is EXPOSURE (C / c)^2, with the contrast limit C at SEP_TIME: noise that falls as the
+square root of time.
 """
 import csv
 import json
@@ -39,7 +47,12 @@ DISTANCE, AGES, AGE = 24.45, (0.2, 0.4, 1.0), 0.4
 """float, tuple of float, float : distance (pc), the ages (Gyr) computed, which span those published for the Ursa Major group, and the one
 adopted, close to the 414 +/- 23 Myr of Jones et al. (2015)."""
 MASSES = (1, 2, 5, 13, 30, 50, 65, 80)
-"""tuple of int : masses drawn, Jupiter masses; those outside the grid at an age are left out."""
+"""tuple of int : masses drawn, Jupiter masses."""
+EXPOSURE, SEP_TIME = 12579 / 2 / 3600, 2.0
+"""float : exposure time behind the limits (hr, both apertures together on the star) and the separation (arcsec) that stands for the
+background limit."""
+T_GRID = (201.0, 2395.0)
+"""tuple of float : range of Teff (K) taken from the atmosphere grids."""
 FLUX, T_STAR, THETA = 4.2, 9377.0, 1.149
 """float : the star's N' flux (Jy; Ertel et al. 2018), effective temperature (K) and angular diameter (mas; Boyajian et al. 2012)."""
 ALBEDO = 0.3
@@ -112,7 +125,7 @@ def bobcat(path, average):
 
     Returns
     -------
-    surface : scipy.interpolate.LinearNDInterpolator
+    surface : callable
         Log10 of the N' flux at the surface times pi, that is F_nu (r / d)^-2 in mJy, against log10 Teff and log g.
     evolution : ndarray, shape (n, 4)
         Age (Gyr), mass (Jupiter masses), Tint (K) and log g.
@@ -125,7 +138,14 @@ def bobcat(path, average):
     rows = np.array([[float(q.rstrip("*")) for q in x.split()] for x in lines if re.match(r"^\s*\d+\.", x) and len(x.split()) == len(head)])
     flux = average(rows[:, [head.index(k) for k in NODES]])                               # mJy at 10 pc for the radius in the table
     scale = (10 * 3.0857e16 / (rows[:, head.index("R/Rsun")] * 6.9599e8)) ** 2
-    surface = LinearNDInterpolator(np.c_[np.log10(rows[:, 0]), rows[:, 1]], np.log10(flux * scale))
+    grid = LinearNDInterpolator(np.c_[np.log10(rows[:, 0]), rows[:, 1]], np.log10(flux * scale))
+
+    def surface(logt, logg):
+        """Interpolate the grid, and follow black bodies outside its temperatures."""
+        edge = np.clip(logt, *np.log10(T_GRID))
+        planck = lambda x: -np.log10(np.expm1(14387.77 / 11.34 / 10 ** x))
+        return grid(edge, logg) + planck(np.asarray(logt)) - planck(edge)
+
     e = np.array([[float(q) for q in x.split()] for x in evo if len(x.split()) == 6 and re.match(r"^\s*\d", x)])
     return surface, np.c_[e[:, 0], e[:, 1] * MSUN_MJUP, e[:, 3], e[:, 4]]
 
@@ -140,7 +160,7 @@ def diamondback(photometry, evolution):
 
     Returns
     -------
-    ratio : scipy.interpolate.LinearNDInterpolator
+    ratio : callable
         Log10 of the cloudy over the clear flux in W3 against log10 Teff and log g.
     evolution : ndarray, shape (n, 4)
         As :func:`bobcat`'s, for clouds that clear between 1300 and 1000 K depending on gravity.
@@ -155,7 +175,8 @@ def diamondback(photometry, evolution):
             q = dict(zip(head, map(float, x.split())))
             mag.setdefault((q["temp"], round(np.log10(100 * q["grav"]), 3)), {})[int(q["clouds"])] = q["W3"]      # clouds: f_sed, 0 for clear
     both = {k: v for k, v in mag.items() if k[0] >= T_CLOUDS and np.isfinite(v.get(FSED, np.nan) - v.get(0, np.nan))}
-    ratio = LinearNDInterpolator([[np.log10(t), g] for t, g in both], [-0.4 * (v[FSED] - v[0]) for v in both.values()])
+    grid = LinearNDInterpolator([[np.log10(t), g] for t, g in both], [-0.4 * (v[FSED] - v[0]) for v in both.values()])
+    ratio = lambda logt, logg: grid(np.minimum(logt, np.log10(T_GRID[1])), logg)
     with zipfile.ZipFile(evolution) as z:
         lines = z.read("evolution/hybrid-grav_f2_m0.0_age").decode("latin-1").splitlines()
     e = np.array([[float(q) for q in x.split()] for x in lines if len(x.split()) == 6 and re.match(r"^\s*\d", x)])
@@ -184,6 +205,48 @@ def at_age(evolution, age):
         if q[0, 0] <= age <= q[-1, 0]:
             out.append((m, 10 ** np.interp(np.log(age), np.log(q[:, 0]), np.log10(q[:, 2])), np.interp(np.log(age), np.log(q[:, 0]), q[:, 3])))
     return np.array(out)
+
+
+def extend(track, guide, top=80.0):
+    """Continue a track to higher masses along another model.
+
+    Parameters
+    ----------
+    track, guide : ndarray, shape (m, 3)
+        Mass (Jupiter masses), Tint (K) and log g at one age (:func:`at_age`): the track and the model to follow.
+    top : float, default 80.0
+        Mass to reach, Jupiter masses. The guide's last step is continued if it ends sooner.
+
+    Returns
+    -------
+    longer : ndarray, shape (k, 3)
+        The track, with one point per Jupiter mass added up to `top`; unchanged if it reaches `top`.
+    """
+    end = track[-1]
+    if end[0] >= top:
+        return track
+    x, (a, b) = np.append(np.arange(np.ceil(end[0] + 0.5), top), top), guide[-2:]
+    at = lambda m, k: np.where(m <= b[0], np.interp(m, guide[:, 0], guide[:, k]), b[k] + (m - b[0]) * (b[k] - a[k]) / (b[0] - a[0]))
+    return np.r_[track, np.c_[x, end[1] * at(x, 1) / at(end[0], 1), end[2] + at(x, 2) - at(end[0], 2)]]
+
+
+def duration(hours):
+    """Format a time.
+
+    Parameters
+    ----------
+    hours : float
+        Time, hr.
+
+    Returns
+    -------
+    text : str
+        Two significant figures, with k for thousands and M for millions.
+    """
+    for unit, size in (("M", 1e6), ("k", 1e3), ("", 1)):
+        v = float(f"{hours:.1e}") / size
+        if v >= 1 or not unit:
+            return f"{v:.0f}{unit}" if v >= 10 else f"{v:.1f}{unit}"
 
 
 def equilibrium(sep):
@@ -302,6 +365,24 @@ def spread(y, gap):
     return out
 
 
+def exposure(curve, c):
+    """Return the exposure time that brings the limit down to a contrast, in the background limit.
+
+    Parameters
+    ----------
+    curve : list of (float, float)
+        Separation (arcsec) and 5 sigma contrast reached in EXPOSURE hours.
+    c : float or ndarray
+        Contrast of a companion at SEP_TIME.
+
+    Returns
+    -------
+    hours : float or ndarray
+        Exposure time for 5 sigma, hr, with both apertures.
+    """
+    return EXPOSURE * (np.interp(SEP_TIME, *np.array(curve).T) / np.asarray(c)) ** 2
+
+
 def draw(path, curve, adi, tracks, surface):
     """Draw the contrast limits beside the contrasts of companions, one panel for each age.
 
@@ -312,7 +393,7 @@ def draw(path, curve, adi, tracks, surface):
     curve, adi : list of (float, float)
         Separation (arcsec) and 5 sigma contrast of KLIP-TPE and of classical ADI.
     tracks : dict of float to ndarray
-        Clear track (:func:`at_age`) for each age (Gyr).
+        Clear track (:func:`at_age`, :func:`extend`) for each age (Gyr).
     surface : callable
         Bobcat's surface flux (:func:`bobcat`).
     """
@@ -326,17 +407,16 @@ def draw(path, curve, adi, tracks, surface):
         ax.semilogy(*np.array(curve).T, "s-", color="#d95f02", ms=2.5, lw=1.6, label="KLIP-TPE, 5σ")
         q = at_masses(track, MASSES)
         both, inner = (np.array([contrast(q, surface, x, None, h) for x in sep]) for h in (True, False))
-        keep = np.isfinite(both).all(axis=0)
-        q, both, inner = q[keep], both[:, keep], inner[:, keep]
-        for k, y in enumerate(10 ** spread(np.log10(both[-1]), 0.29)):
+        hours = exposure(curve, contrast(q, surface, SEP_TIME))
+        for k, y in enumerate(10 ** spread(np.log10(both[-1]), 0.33)):
             m = int(q[k, 0])
             ax.semilogy(sep, both[:, k], color=color[m], lw=1.3, label="Companions, Internal + Stellar Heat" if m == 5 else None)
             ax.semilogy(sep, inner[:, k], color=color[m], lw=1, ls=":", label="Companions, Internal Heat Only" if m == 5 else None)
-            for x, t in zip((4.85, 6.25, 7.55), (f"{m}", f"{q[k, 1]:.0f}", f"{radius(m, q[k, 2]) / R_JUP:.2f}")):
+            for x, t in zip((5.1, 6.9, 8.5, 10.15), (f"{m}", f"{q[k, 1]:.0f}", f"{radius(m, q[k, 2]) / R_JUP:.2f}", duration(hours[k]))):
                 ax.text(x, y, t, color=text[m], ha="right", va="center", fontsize=7)
-        for x, t in zip((4.95, 6.3, 7.65), ("$M$\n($M_{\\rm J}$)", "$T_{\\rm int}$\n(K)", "$R$\n($R_{\\rm J}$)")):
-            ax.text(x, 6e-4, t, ha="right", va="bottom", fontsize=7)
-        ax.set(title=f"{age * 1000:.0f} Myr" if age < 1 else f"{age:.0f} Gyr", xlim=(0.2, 7.8), ylim=(1e-7, 1e-1), xticks=(1, 2, 3, 4))
+        for x, t in zip((5.2, 6.9, 8.55, 10.2), ("$M$\n($M_{\\rm J}$)", "$T_{\\rm int}$\n(K)", "$R$\n($R_{\\rm J}$)", "$t_{\\rm exp}$\n(hr)")):
+            ax.text(x, 1.8e-3, t, ha="right", va="bottom", fontsize=7)
+        ax.set(title=f"{age * 1000:.0f} Myr" if age < 1 else f"{age:.0f} Gyr", xlim=(0.2, 10.4), ylim=(1e-8, 1e-1), xticks=(1, 2, 3, 4))
         ax.grid(alpha=0.25, lw=0.5)
     axes[0].set_ylabel("N′ Contrast")
     axes[len(axes) // 2].set_xlabel("Separation (Arcsec)")
@@ -366,7 +446,9 @@ def main(argv):
     curve = [(float(q["sep_arcsec"]), float(q["contrast_5sigma"])) for q in read(klip)]
     adi = [(float(q["sep_arcsec"]), float(q["contrast_5sigma"])) for q in read(cadi) if q["partition"] == "ALL" and q["contrast_5sigma"] not in ("", "nan")]
     kinds = {"clear": (clear, None), "cloudy": (cloudy, clouds)}
-    tracks = {(k, a): at_age(evolution, a) for k, (evolution, _) in kinds.items() for a in AGES}
+    q = [[float(r[k]) for k in ("age", "mass", "temperature", "gravity")] for r in read(p("atmo2020.csv"))]
+    guide = np.array(q) * [1, MSUN_MJUP, 1, 1]
+    tracks = {(k, a): extend(at_age(evolution, a), at_age(guide, a)) for k, (evolution, _) in kinds.items() for a in AGES}
     rows = []
     for s, c in curve:
         row = {"sep_arcsec": s, "sep_au": s * DISTANCE, "contrast_5sigma": c, "flux_mjy": c * FLUX * 1000, "teq_k": float(equilibrium(s))}
@@ -381,7 +463,8 @@ def main(argv):
         w = csv.DictWriter(fh, rows[0].keys())
         w.writeheader()
         w.writerows({k: f"{v:.4g}" for k, v in r.items()} for r in rows)
-    num = {"teq_k": {str(s): float(equilibrium(s)) for s in (0.35, 0.58, 1.10, 1.85, 3.25, 3.85)}}
+    num = {"exposure_reference": {"hours": EXPOSURE, "sep_arcsec": SEP_TIME, "contrast_5sigma": float(np.interp(SEP_TIME, *np.array(curve).T))},
+           "teq_k": {str(s): float(equilibrium(s)) for s in (0.35, 0.58, 1.10, 1.85, 3.25, 3.85)}}
     for (k, a), track in tracks.items():
         cl, c = kinds[k][1], contrast(track, surface, 2, kinds[k][1])
         q = at_masses(track, MASSES)
@@ -390,7 +473,7 @@ def main(argv):
         num[f"{k}_{a}gyr"] = {
             "heaviest_in_grid": float(track[np.isfinite(c), 0].max()),
             "deepest_limit": {str(f): float(level(f)) for f in (0.59, 0.9, 1, 1.1, 1.5)},
-            "companions": {str(int(m)): {"tint_k": float(t), "radius_rjup": float(radius(m, g) / R_JUP),
+            "companions": {str(int(m)): {"exposure_hr": float(exposure(curve, contrast(np.array([[m, t, g]]), surface, SEP_TIME, cl)[0])), "tint_k": float(t), "radius_rjup": float(radius(m, g) / R_JUP),
                                          "contrast": {str(s): float(contrast(np.array([[m, t, g]]), surface, s, cl)[0]) for s in (0.58, 1.85, 3.25)},
                                          "contrast_internal_heat_only": float(contrast(np.array([[m, t, g]]), surface, 1, cl, False)[0])}
                            for m, t, g in q}}
