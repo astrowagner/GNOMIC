@@ -29,6 +29,7 @@ def main() -> None:
     yy, xx = np.mgrid[:ny, :nx]
     gain = 1 + ndimage.gaussian_filter(rng.normal(0, 1, (ny, nx)), 6) * 0.05      # blobs of 0.2%
     gain[200:210, 250:330] += 0.02                                               # a scratch
+    gain[:, 560:] *= 1.55                                                        # a rim that clips under the clouds
     dark = rng.normal(0, 30, (ny, nx))
     patch = np.exp(-((xx - 300) ** 2 + (yy - 80) ** 2) / (2 * 8.0 ** 2))
     t = 2.0 * np.arange(n)
@@ -42,24 +43,30 @@ def main() -> None:
             psf = lambda px, py, f: f * np.exp(-((xx - px) ** 2 + (yy - py) ** 2) / 250.0)
             clear = 1 - (sky[i] - 7000) / 20000                                  # clouds dim the star as they brighten the sky
             mm[i] = gain * sky[i] + dark + rng.normal(0, 5, (ny, nx)) + rng.normal(0, 1.5) * patch + psf(x, y, 3000 * clear) + psf(x - 80, y, 30 * clear)
+            mm[i] = np.minimum(mm[i], 16383)
             stars.append([(x, y, 100.0, 2000.0, 26.0)])
             why.append(["ok"])
         mm.flush()
         skyflat.build(path, mm.shape, t, stars, why, None, None, st, tmp, log=lambda s: print(" ", s))
         err = np.load(os.path.join(tmp, skyflat.SLOPE)) - gain
         err -= np.median(err)
-        rms = [float(np.std(err[np.hypot(xx - x, yy - 150) < 50])) for x in (150, 450)] + [float(np.std(err))]
-        print("  error of the response: %.5f and %.5f under the stars, %.5f everywhere; pattern %.5f" % (*rms, np.std(gain)))
-        assert max(rms) < 0.15 * np.std(gain)
+        assert np.median(np.abs(err[:, 565:])) < 0.003                           # the rim too, from its unclipped values
+        rms = [float(np.std(err[np.hypot(xx - x, yy - 150) < 50])) for x in (150, 450)] + [float(np.std(err[:, :560]))]
+        print("  error of the response: %.5f and %.5f under the stars, %.5f everywhere; pattern %.5f" % (*rms, np.std(gain[:, :560])))
+        assert max(rms) < 0.15 * np.std(gain[:, :560])
         lev = skyflat.open_stack(path, mm.shape, tmp)
         assert np.allclose(lev[7][20:30, 5:9], lev[7, 20:30, 5:9]) and lev[7].dtype == np.float32
         i, j = max(((a, b) for a in range(0, n, 7) for b in range(a + 40, min(a + 60, n)) if stars[a] != stars[b]), key=lambda p: abs(sky[p[0]] - sky[p[1]]))
-        sm = lambda d: ndimage.gaussian_filter(d - np.median(d), 7)
+        sm = lambda d: ndimage.gaussian_filter((d - np.median(d[:, :560]))[:, :555], 7)
         away = (np.hypot(xx - 150, yy - 150) > 130) & (np.hypot(xx - 450, yy - 150) > 130) & (np.hypot(xx - 300, yy - 80) > 45) \
             & (np.hypot(xx - 70, yy - 150) > 100) & (np.hypot(xx - 370, yy - 150) > 100)      # the planets beside each star
-        before, after = float(np.std(sm(mm[i] - mm[j])[away])), float(np.std(sm(lev[i] - lev[j])[away]))
+        before, after = float(np.std(sm(mm[i] - mm[j])[away[:, :555]])), float(np.std(sm(lev[i] - lev[j])[away[:, :555]]))
         print(f"  nod difference with a level change of {sky[i] - sky[j]:.0f} ADU, smoothed to the PSF: scatter {before:.2f} before, {after:.2f} after")
         assert after < 0.15 * before
+        for q in (int(np.argmax(sky)), int(np.argmin(sky))):
+            clipped = gain * sky[q] + dark
+            got = np.isnan(lev[q])
+            assert got[clipped > 14150].all() and not got[clipped < 13850].any()
         # a planet 80 px from the star keeps its flux in the mean of the leveled nod differences
         pl = []
         for a in range(60, n - 60, 10):

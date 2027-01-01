@@ -104,7 +104,7 @@ def _pair_block(args) -> Tuple[np.ndarray, np.ndarray]:
             for s in stars[i]:
                 use = lobe_rows(shape[1], s[1], st)[:, None] & ~base
                 d = np.where(use, level_rows(raw.copy(), near, quads, use, st), d)
-            m = m | ~np.isfinite(d)
+        m = m | ~np.isfinite(d)
         g = (~m).astype(np.float32)
         d = np.where(m, 0, d - np.median(d[~m]))
         d = (d - ndimage.gaussian_filter(d, BIG) / np.maximum(ndimage.gaussian_filter(g, BIG), 0.05)) * g

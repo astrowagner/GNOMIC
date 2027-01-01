@@ -140,6 +140,7 @@ GNOMIC_DEFAULTS: Dict[str, Any] = {
                                 # (``skyflat.build``): for sequences through clouds
     "sky_flat_pairs": 400,      # ... from at most this many pairs of coadds per nod
     "sky_flat_min_step": 100.0, # ... whose sky levels differ by at least this much, ADU
+    "sky_flat_max_adu": 14000.0,  # ... without values above this, near the detector's ceiling of 16383 ADU (less the dark, if one is taken off)
     "unstable_ratio": None,     # set detector areas to NaN whose background-subtracted signal varies, at the PSF's scale, by more
                                 # than this many times the typical rms (``unstable.build``); None = keep them
     "unstable_grow": 6.0,       # ... grown by this many pixels
