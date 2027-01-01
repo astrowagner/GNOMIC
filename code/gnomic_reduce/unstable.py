@@ -7,7 +7,9 @@ it makes arcs of star-sized spots.
 The map: coadds of opposite nods, 20 to 240 s apart (nearest to 90 s), are subtracted in pairs. In each difference the star
 images, the bad pixels, the unlit field and the crossed field stops are masked, the median and a Gaussian blur (sigma
 30 px) are taken off, and the rest is smoothed to about the PSF (sigma 7 px), all by normalized convolution. Within ``unstable_star_r`` of
-either nod's star the halo hides the detector, and nothing is flagged. The rms over
+either nod's star the halo hides the detector, and nothing is flagged. With
+``sky_flat`` the coadds are leveled as in the background step (``skyflat``), and with ``unstable_norm`` each difference is divided by its own
+robust scatter, so that the few pairs taken through clouds do not set the map. The rms over
 the pairs divided by its median over the field is the map; areas above ``unstable_ratio``, grown by ``unstable_grow``
 pixels, and the strip within ``unstable_edge`` pixels of the unlit detector are set to NaN in the cuts when the products are made (``mask_cuts``).
 """
@@ -22,6 +24,7 @@ import numpy as np
 from scipy import ndimage
 
 from .background import level_rows, lobe_rows
+from .skyflat import SLOPE, open_stack
 
 STEP = 2          # the map is kept at every STEP-th pixel
 BIG, SMALL = 30.0, 7.0
@@ -69,9 +72,10 @@ def _pair_block(args) -> Tuple[np.ndarray, np.ndarray]:
     Parameters
     ----------
     args : tuple
-        ``(stack_path, shape, masked_path, pairs, stars, rad, quads_path, st)``: coadd memmap and shape, the boolean map of pixels never
+        ``(stack_path, shape, masked_path, pairs, stars, rad, quads_path, st, flat_dir)``: coadd memmap and shape, the boolean map of pixels never
         used, the pairs, the star images of the coadds in them, the star mask's radius, pixels, the quadrant map with which each
-        aperture's rows are leveled as in the coadds (``background.level_rows``), or "", and the settings.
+        aperture's rows are leveled as in the coadds (``background.level_rows``), or "", the settings, and the folder of the
+        sky flat (``skyflat.open_stack``), or "".
 
     Returns
     -------
@@ -80,9 +84,9 @@ def _pair_block(args) -> Tuple[np.ndarray, np.ndarray]:
     nn : ndarray of int32
         Pairs that measured it.
     """
-    stack_path, shape, masked_path, pairs, stars, rad, quads_path, st = args
+    stack_path, shape, masked_path, pairs, stars, rad, quads_path, st, flat_dir = args
     quads = np.load(quads_path) if quads_path else None
-    mm = np.memmap(stack_path, np.float32, "r", shape=tuple(shape))
+    mm = open_stack(stack_path, shape, flat_dir)
     base = np.load(masked_path)
     yy, xx = np.mgrid[:shape[1], :shape[2]]
     ss, nn = None, None
@@ -107,6 +111,8 @@ def _pair_block(args) -> Tuple[np.ndarray, np.ndarray]:
         w = ndimage.gaussian_filter(g, SMALL)
         v = np.where((w > 0.15) & ~near, ndimage.gaussian_filter(d, SMALL) / np.maximum(w, 0.15), np.nan)[::STEP, ::STEP]
         ok = np.isfinite(v)
+        if st.get("unstable_norm"):
+            v = v / max(1.4826 * float(np.median(np.abs(v[ok]))), 1e-9)
         if ss is None:
             ss, nn = np.zeros(v.shape), np.zeros(v.shape, np.int32)
         ss += np.where(ok, v, 0).astype(float) ** 2
@@ -136,7 +142,7 @@ def build(stack_path: str, shape: Sequence[int], t_s: np.ndarray, stars: Sequenc
         Lit field (``background.lit_field``).
     st : dict
         Settings ``unstable_ratio``, ``unstable_grow``, ``unstable_edge``, ``unstable_pairs``, ``unstable_star_r``,
-        ``cut_field_margin``, ``bg_exclude_y``, ``destripe_axes`` (with "y" the differences are leveled as the coadds are)
+        ``unstable_norm``, ``sky_flat``, ``cut_field_margin``, ``bg_exclude_y``, ``destripe_axes`` (with "y" the differences are leveled as the coadds are)
         and ``workers``.
     work : str
         Work folder.
@@ -171,11 +177,12 @@ def build(stack_path: str, shape: Sequence[int], t_s: np.ndarray, stars: Sequenc
     np.save(mpath, masked)
     qpath = os.path.join(work, "quads.npy")
     qpath = qpath if "y" in (st.get("destripe_axes") or "") and os.path.exists(qpath) else ""
+    flat = work if st.get("sky_flat") and os.path.exists(os.path.join(work, SLOPE)) else ""
     nw = max(1, min(int(st["workers"]), len(pairs) // 4))
     blocks = [pairs[k::nw] for k in range(nw)]
     ctx = mp.get_context("spawn")
     with ProcessPoolExecutor(max_workers=nw, mp_context=ctx) as ex:
-        res = list(ex.map(_pair_block, [(stack_path, tuple(shape), mpath, b, {q: stars[q] for p in b for q in p}, rad, qpath, st)
+        res = list(ex.map(_pair_block, [(stack_path, tuple(shape), mpath, b, {q: stars[q] for p in b for q in p}, rad, qpath, st, flat)
                                         for b in blocks]))
     ss, nn = sum(r[0] for r in res), sum(r[1] for r in res)
     ok = nn >= MIN_PAIRS

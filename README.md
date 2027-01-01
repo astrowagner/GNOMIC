@@ -119,6 +119,7 @@ reduce-gnomic EpsEri_UT20261219 --workers 24                                    
 - **Background:** coadds of one nod within `bg_share_s` (12 s) share their background median.
 - **Binning:** a binned frame never holds coadds from both sides of a pause longer than `bin_max_gap_s` (45 s), such as the other nod.
 - **Unstable areas:** with `unstable_ratio` (2.5 for the complete Procyon sequence), detector areas whose background-subtracted signal varies by more than that many times the typical rms at the PSF's scale are set to NaN in the cuts (`code/gnomic_reduce/unstable.py`). `--resume --redo-from products --set unstable_ratio=2.5` adds it to a finished reduction.
+- **Clouds:** with `sky_flat`, each pixel's response to the sky is measured from the sequence's own level changes and every coadd is brought to one level before its background is taken off (`code/gnomic_reduce/skyflat.py`); `unstable_norm` keeps the few pairs taken through clouds from setting the map of unstable areas. Add both with `--resume --redo-from background --set sky_flat=true unstable_norm=true`.
 - **`--dry-run`:** lists the files and settings.
 
 Merak of UT 2026-12-25 on a computer that holds only its Merak and dark files (ROOT holds `Merak_UT20261225/` and `Darks_UT20261225/`; the products go to `ROOT/reduction/`):

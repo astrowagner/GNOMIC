@@ -19,6 +19,8 @@ coadd and good aperture:
    stops (``bg_exclude_y``, ``lobe_rows``). A median model is shared by
    the apertures that get the same background coadds. ``bg_mode = "spatial"`` (no nods): the coadd blurred with a Gaussian of
    sigma ``bg_spatial_sigma``, its stars masked, by normalized convolution.
+   With ``sky_flat`` every coadd is first brought to one sky level with each pixel's own response
+   (``skyflat``), so that a change of level between a coadd and its background leaves no pattern.
 2. **Destriping** (``destripe``): a detector X column within one quadrant is one row as read
    (``layout``), so each column of each quadrant has its median subtracted, over good pixels
    outside every star image of this coadd and of its background coadds.
@@ -41,7 +43,9 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from . import skyflat
 from .badpix import robust_sigma
+from .skyflat import open_stack
 from .stars import nblur
 
 _G: Dict = {}
@@ -839,7 +843,7 @@ def lit_field(stack, st: Dict, nsample: int = 21) -> np.ndarray:
 
 
 def _init(stack_path, shape, bad_path, quads_path, fixpix_path, cut_paths, st, region_path="", pcab_args=None,
-          lit_path="", t_s=None):
+          lit_path="", t_s=None, flat_dir=""):
     """Open the shared inputs once per worker process.
 
     Parameters
@@ -862,6 +866,8 @@ def _init(stack_path, shape, bad_path, quads_path, fixpix_path, cut_paths, st, r
         ``lit_field`` map (``.npy``), or "" for none.
     t_s : ndarray, shape (n,), optional
         Mid-time of every coadd, seconds (``bg_fit`` "linear").
+    flat_dir : str, default ""
+        Folder of the sky flat (``skyflat.open_stack``), or "" for none.
 
     Returns
     -------
@@ -874,7 +880,7 @@ def _init(stack_path, shape, bad_path, quads_path, fixpix_path, cut_paths, st, r
     if pcab_args:
         from .pcabox import PcaBox
         _G["pcab"] = PcaBox(*pcab_args)
-    _G["stack"] = np.memmap(stack_path, np.float32, "r", shape=tuple(shape))
+    _G["stack"] = open_stack(stack_path, shape, flat_dir)
     _G["bad"] = np.load(bad_path) if bad_path else None
     _G["quads"] = np.load(quads_path)
     _G["fix"] = None
@@ -1061,8 +1067,8 @@ def run(stack_path: str, shape: Tuple[int, int, int], rows: List[Dict], stars: S
     st : dict
         Settings, ``sides`` and ``workers`` among them.
     work : str
-        Work folder: ``cut_<side>.f32`` memmaps, ``fixpix.pkl``, ``check_sub_<idx>.npy`` and,
-        with a fitted background, ``fit_region.npy``.
+        Work folder: ``cut_<side>.f32`` memmaps, ``fixpix.pkl``, ``check_sub_<idx>.npy``;
+        with a fitted background, ``fit_region.npy``; with ``sky_flat``, ``skyflat.build``'s files.
     log : callable, default print
         Progress output.
     mains : sequence of list, optional
@@ -1107,6 +1113,12 @@ def run(stack_path: str, shape: Tuple[int, int, int], rows: List[Dict], stars: S
         lit = lit_field(np.memmap(stack_path, np.float32, "r", shape=tuple(shape)), st)
         np.save(lit_path, lit)
         log(f"  background: cuts keep the lit field, {100 * lit.mean():.1f}% of the frame")
+    flat_dir = ""
+    if st.get("sky_flat"):
+        if st.get("bg_fit") == "pcabox":
+            raise ValueError('sky_flat does not go with bg_fit "pcabox", which reads the coadds itself')
+        flat_dir = skyflat.build(stack_path, shape, np.array([rw["t_mid_s"] for rw in rows]), stars, why, bad,
+                                 lit if lit_path else None, st, work, log)
     pcab_args = None
     if st["bg_mode"] != "spatial" and st.get("bg_fit") == "pcabox":
         import time
@@ -1152,7 +1164,7 @@ def run(stack_path: str, shape: Tuple[int, int, int], rows: List[Dict], stars: S
     with ProcessPoolExecutor(max_workers=max(1, min(st["workers"], len(tasks))), mp_context=ctx,
                              initializer=_init,
                              initargs=(stack_path, shape, bad_path, quads_path, fixpix_path, cut_paths, st, region_path,
-                                       pcab_args, lit_path, t_s)) as ex:
+                                       pcab_args, lit_path, t_s, flat_dir)) as ex:
         for j, res in enumerate(ex.map(_task, tasks), 1):
             for d in res:
                 diag[d["idx"]] = d

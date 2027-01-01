@@ -136,11 +136,16 @@ GNOMIC_DEFAULTS: Dict[str, Any] = {
     "prebin": 10,               # coadds per binned frame (10 x 1.2 s = 12 s)
     "bin_max_gap_s": 45.0,      # a binned frame holds no coadds on both sides of a longer pause, such as the other nod; None = it may
     "bin_min_share": 0.9,       # a binned pixel is NaN with sky in a smaller share of its coadds (the masked areas move with the star)
+    "sky_flat": False,          # bring every coadd to one sky level with each pixel's measured response before the background
+                                # (``skyflat.build``): for sequences through clouds
+    "sky_flat_pairs": 400,      # ... from at most this many pairs of coadds per nod
+    "sky_flat_min_step": 100.0, # ... whose sky levels differ by at least this much, ADU
     "unstable_ratio": None,     # set detector areas to NaN whose background-subtracted signal varies, at the PSF's scale, by more
                                 # than this many times the typical rms (``unstable.build``); None = keep them
     "unstable_grow": 6.0,       # ... grown by this many pixels
     "unstable_edge": 25.0,      # ... with everything within this many pixels of the unlit detector (cut_field_margin counts)
     "unstable_pairs": 250,      # ... measured from this many pairs of opposite nods
+    "unstable_norm": False,     # ... each pair divided by its own scatter first, so that a few noisy pairs (clouds) do not set the map
     "unstable_star_r": 130.0,   # ... not measured within this many pixels of a star
     "mask_boxes": None,         # detector regions [[x0, x1, y0, y1], ...] set to NaN with the unstable areas (frame pixels, ends
                                 # excluded): for areas whose signal varies over more than the map's 30 px, as beside a field stop

@@ -22,6 +22,8 @@
   "split_nods": true,
   "radius": 440,
   "prebin": 20,
+  "sky_flat": true,
+  "unstable_norm": true,
   "unstable_ratio": 2.5
  },
  "notes": "Procyon, night of UT 2026-12-31. Low gain, SX only (the DX loop was never closed and DX not nodded), one field stop without a crossed band, 199.86 ms exposure, 200 ms period, files of 10 images of 5 frames, subframe 1500 x 1500 at (300, 165). No dark: it reads zero in low gain, and the opposite nod takes the zero level out. 2 s coadds, 20 of them (40 s) per binned frame. Clouds changed the sky level by up to a factor of 2. Files 1-29 are not used: other exposures or field stops up to 14, and data that the night log calls good for sure only by file 30. 1227 is not used: the telescope leaves the star in it. Coordinates: ICRS at epoch 2027.0, as LBT_RA and LBT_DEC."
