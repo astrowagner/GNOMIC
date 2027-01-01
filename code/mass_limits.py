@@ -44,6 +44,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from scipy.interpolate import LinearNDInterpolator
+from scipy.optimize import brentq
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from gnomic_reduce.figures import style  # noqa: E402
@@ -80,7 +81,7 @@ class Star:
     au : tuple of float
         Ticks of the axis in AU.
     deep : bool, default False
-        Whether to add the limit scaled to MAX_HOURS, to the figure and the numbers.
+        Whether to add, to the figure and the numbers, the limit scaled to MAX_HOURS and the companion that takes MAX_HOURS at SEP_TIME.
     """
 
     name: str
@@ -107,7 +108,7 @@ STARS = {
     # Teff; the ratio is 0.88 for Merak and eps Eri. Teff, diameter and distance: Korolik et al. 2023. Ages: Mamajek & Hillenbrand 2008 and
     # Di Folco et al. 2004.
     "tau_cet": Star("τ Ceti", 3.652, 7.5, 5320.0, 2.019, (5.8, 10.0), (5.8, 10.0), (1, 2, 5, 10, 13, 15, 20, 30, 50, 65, 80),
-                    {5.8: (8, 9), 10.0: (11, 12)}, (5e-6, 4e-2), 1.1e-2, (2, 4, 6, 8, 10, 12, 14), True),
+                    {5.8: (9,), 10.0: (12,)}, (5e-6, 4e-2), 1.1e-2, (2, 4, 6, 8, 10, 12, 14), True),
     # Flux: Ertel et al. 2020. Teff, distance and the age of 1.1 Gyr: Sanghi et al. 2026, arXiv:2602.23423. Diameter: from the 0.738 solar
     # radii of Rains et al. 2020. Age of 0.4 Gyr: the low end of 0.4 to 0.8 Gyr, Mamajek & Hillenbrand 2008.
     "eps_eri": Star("ε Eridani", 3.220, 7.4, 5062.0, 2.132, (0.4, 1.1), (0.4, 1.1), (1, 2, 3, 4, 5, 7, 10, 13, 30, 50, 80),
@@ -455,6 +456,31 @@ def exposure(curve, c):
     return EXPOSURE * (np.interp(SEP_TIME, *np.array(curve).T) / np.asarray(c)) ** 2
 
 
+def faintest(star, track, surface, curve):
+    """Return the mass of the companion that takes MAX_HOURS at SEP_TIME.
+
+    Parameters
+    ----------
+    star : Star
+        The star.
+    track : ndarray, shape (m, 3)
+        Clear track (:func:`at_age`, :func:`extend`).
+    surface : callable
+        Bobcat's surface flux (:func:`bobcat`).
+    curve : list of (float, float)
+        Separation (arcsec) and 5 sigma contrast reached in EXPOSURE hours.
+
+    Returns
+    -------
+    mass : float
+        Mass, Jupiter masses.
+    """
+    hours = lambda m: exposure(curve, contrast(star, at_masses(track, [m]), surface, SEP_TIME))[0]
+    level = exposure(curve, 1.0) ** 0.5 / MAX_HOURS ** 0.5                                  # contrast reached in MAX_HOURS
+    guess = limit(level, contrast(star, track, surface, SEP_TIME), track[:, 0])
+    return brentq(lambda m: np.log(hours(m) / MAX_HOURS), 0.9 * guess, 1.1 * guess)
+
+
 def draw(star, path, curve, adi, tracks, surface):
     """Draw the contrast limits beside the contrasts of companions within reach of MAX_HOURS, one panel for each age.
 
@@ -475,9 +501,11 @@ def draw(star, path, curve, adi, tracks, surface):
     sep = np.linspace(0.3, 3.95, 60)
     shown = {}
     for age, track in tracks.items():
-        q = at_masses(track, sorted({*star.masses, *star.finer.get(age, ())}))
+        last = {faintest(star, track, surface, curve)} if star.deep else set()
+        q = at_masses(track, sorted({*star.masses, *star.finer.get(age, ()), *last}))
         hours = exposure(curve, contrast(star, q, surface, SEP_TIME))
-        shown[age] = q[hours <= MAX_HOURS], hours[hours <= MAX_HOURS]
+        near = hours <= MAX_HOURS * (1 + 1e-6)
+        shown[age] = q[near], hours[near]
     every = np.unique(np.concatenate([q[:, 0] for q, _ in shown.values()]))
     color = dict(zip(every, plt.get_cmap("viridis")(0.85 * np.log10(every / every[0]) / np.log10(every[-1] / every[0]))))
     text = {m: tuple(0.8 * c for c in col[:3]) for m, col in color.items()}                 # darker, to be read on white
@@ -493,7 +521,7 @@ def draw(star, path, curve, adi, tracks, surface):
         for k, y in enumerate(10 ** spread(np.log10(both[-1]), gap)):
             m = q[k, 0]
             ax.semilogy(sep, both[:, k], color=color[m], lw=1.3, label="Companions, Clear Atmospheres" if m == 50 else None)
-            for x, t in zip((4.75, 5.65, 6.45, 7.25), (f"{m:g}", f"{q[k, 1]:.0f}", f"{radius(m, q[k, 2]) / R_JUP:.2f}", duration(hours[k]))):
+            for x, t in zip((4.75, 5.65, 6.45, 7.25), (f"{round(m, 1):g}", f"{q[k, 1]:.0f}", f"{radius(m, q[k, 2]) / R_JUP:.2f}", duration(hours[k]))):
                 ax.text(x, y, t, color=text[m], ha="right", va="center", fontsize=7)
         for x, t in zip((4.85, 5.65, 6.5, 7.3), ("$M$\n($M_{\\rm J}$)", "$T_{\\rm int}$\n(K)", "$R$\n($R_{\\rm J}$)", "$t_{\\rm exp}$\n(hr)")):
             ax.text(x, star.header, t, ha="right", va="bottom", fontsize=7)
@@ -566,6 +594,8 @@ def main(argv):
                            for m, t, g in q}}
         if star.deep:
             num[f"{k}_{a}gyr"][f"deepest_limit_{MAX_HOURS:.0f}hr"] = float(level(np.sqrt(EXPOSURE / MAX_HOURS)))
+            if k == "clear":
+                num[f"{k}_{a}gyr"][f"mass_{MAX_HOURS:.0f}hr_at_{SEP_TIME:g}as"] = float(faintest(star, track, surface, curve))
     with open(os.path.join(out, f"mass_numbers{tail}.json"), "w") as fh:
         clean = lambda x: {k: clean(v) for k, v in x.items()} if isinstance(x, dict) else x if np.isfinite(x) else None
         json.dump(clean(num), fh, indent=1)                                                 # null: outside the grid
