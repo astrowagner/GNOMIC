@@ -13,7 +13,8 @@ those of ``merak_figures.py``. ``STAR`` is a key of ``STARS``, default ``merak``
 
 For another star, the limits are Merak's in mJy at the same separations in arcsec, divided by the star's flux. That holds where the
 background sets the noise; close to the star, where the residual starlight does, the limits would be worse for a brighter star. The same
-holds for the limit scaled to 100 hr.
+holds for the limits scaled to 100 hr. The one for Fizeau imaging has the gain of phased mirrors against the background and nothing for
+the sharper PSF's effect on starlight.
 
 Notes
 -----
@@ -81,7 +82,8 @@ class Star:
     au : tuple of float
         Ticks of the axis in AU.
     deep : bool, default False
-        Whether to add, to the figure and the numbers, the limit scaled to MAX_HOURS and the companion that takes MAX_HOURS at SEP_TIME.
+        Whether to add, to the figure and the numbers, the limit scaled to MAX_HOURS, without and with Fizeau
+        imaging, and the companion that takes MAX_HOURS at SEP_TIME without it.
     """
 
     name: str
@@ -120,6 +122,8 @@ EXPOSURE, SEP_TIME = 12579 / 2 / 3600, 2.0
 background limit."""
 MAX_HOURS = 100.0
 """float : longest exposure time (hr) of the companions drawn, and that of the deeper limit (``Star.deep``)."""
+FIZEAU = 1.22
+"""float : gain in S/N of the phased mirrors over two separate images at equal exposure time, in the background limit (``fizeau_gain.py``)."""
 T_GRID = (201.0, 2395.0)
 """tuple of float : range of Teff (K) taken from the atmosphere grids."""
 ALBEDO = 0.3
@@ -517,6 +521,7 @@ def draw(star, path, curve, adi, tracks, surface):
         if star.deep:
             x, c = np.array(curve).T
             ax.semilogy(x, c * np.sqrt(EXPOSURE / MAX_HOURS), "--", color="#d95f02", lw=1.3, label=f"KLIP-TPE Scaled to {MAX_HOURS:.0f} hr, 5σ")
+            ax.semilogy(x, c * np.sqrt(EXPOSURE / MAX_HOURS) / FIZEAU, "-.", color="#d81b8c", lw=1.3, label=f"Fizeau, Scaled to {MAX_HOURS:.0f} hr, 5σ")
         both = np.array([contrast(star, q, surface, x) for x in sep])
         for k, y in enumerate(10 ** spread(np.log10(both[-1]), gap)):
             m = q[k, 0]
@@ -532,7 +537,7 @@ def draw(star, path, curve, adi, tracks, surface):
         top = ax.secondary_xaxis("top", functions=(lambda x: x * star.distance, lambda x: x / star.distance))
         top.set(xlabel="Projected Separation (AU)", xticks=star.au)
     axes[0].set_ylabel("N′ Contrast")
-    fig.legend(*axes[0].get_legend_handles_labels(), loc="outside lower center", ncols=4, fontsize=7)
+    fig.legend(*axes[0].get_legend_handles_labels(), loc="outside lower center", ncols=3 if star.deep else 4, fontsize=7)
     fig.savefig(path, dpi=300)
     plt.close(fig)
 
@@ -594,6 +599,7 @@ def main(argv):
                            for m, t, g in q}}
         if star.deep:
             num[f"{k}_{a}gyr"][f"deepest_limit_{MAX_HOURS:.0f}hr"] = float(level(np.sqrt(EXPOSURE / MAX_HOURS)))
+            num[f"{k}_{a}gyr"][f"deepest_limit_{MAX_HOURS:.0f}hr_fizeau"] = float(level(np.sqrt(EXPOSURE / MAX_HOURS) / FIZEAU))
             if k == "clear":
                 num[f"{k}_{a}gyr"][f"mass_{MAX_HOURS:.0f}hr_at_{SEP_TIME:g}as"] = float(faintest(star, track, surface, curve))
     with open(os.path.join(out, f"mass_numbers{tail}.json"), "w") as fh:
