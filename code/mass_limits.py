@@ -50,6 +50,8 @@ DRAWN = (0.2, 0.4)
 """tuple of float : ages (Gyr) drawn, one panel each."""
 MASSES = (1, 2, 5, 13, 30, 50, 65, 80)
 """tuple of int : masses drawn, Jupiter masses."""
+FINER = {0.2: (10, 11, 12)}
+"""dict of float to tuple of int : further masses drawn at an age (Gyr)."""
 EXPOSURE, SEP_TIME = 12579 / 2 / 3600, 2.0
 """float : exposure time behind the limits (hr, both apertures together on the star) and the separation (arcsec) that stands for the
 background limit."""
@@ -403,24 +405,25 @@ def draw(path, curve, adi, tracks, surface):
     """
     plt = style()
     sep = np.linspace(0.3, 3.95, 60)
-    color = dict(zip(MASSES, plt.get_cmap("viridis")(np.linspace(0, 0.85, len(MASSES)))))
+    every = sorted({*MASSES, *(m for more in FINER.values() for m in more)})
+    color = dict(zip(every, plt.get_cmap("viridis")(0.85 * np.clip(np.log10(np.array(every) / 10) / np.log10(every[-1] / 10), 0, 1))))
     text = {m: tuple(0.8 * c for c in col[:3]) for m, col in color.items()}                 # darker, to be read on white
     fig, axes = plt.subplots(1, len(tracks), figsize=(7.2, 3.7), layout="constrained", sharey=True)
     for ax, (age, track) in zip(axes, tracks.items()):
         ax.semilogy(*np.array(adi).T, "o-", color="black", ms=2.5, lw=1.1, label="Classical ADI, 5σ")
         ax.semilogy(*np.array(curve).T, "s-", color="#d95f02", ms=2.5, lw=1.6, label="KLIP-TPE, 5σ")
-        q = at_masses(track, MASSES)
+        q = at_masses(track, sorted({*MASSES, *FINER.get(age, ())}))
         hours = exposure(curve, contrast(q, surface, SEP_TIME))
         q, hours = q[hours <= MAX_HOURS], hours[hours <= MAX_HOURS]
         both = np.array([contrast(q, surface, x) for x in sep])
-        for k, y in enumerate(10 ** spread(np.log10(both[-1]), 0.18)):
+        for k, y in enumerate(10 ** spread(np.log10(both[-1]), 0.12)):
             m = int(q[k, 0])
             ax.semilogy(sep, both[:, k], color=color[m], lw=1.3, label="Companions, Clear Atmospheres" if m == 50 else None)
             for x, t in zip((4.75, 5.65, 6.45, 7.25), (f"{m}", f"{q[k, 1]:.0f}", f"{radius(m, q[k, 2]) / R_JUP:.2f}", duration(hours[k]))):
                 ax.text(x, y, t, color=text[m], ha="right", va="center", fontsize=7)
         for x, t in zip((4.85, 5.65, 6.5, 7.3), ("$M$\n($M_{\\rm J}$)", "$T_{\\rm int}$\n(K)", "$R$\n($R_{\\rm J}$)", "$t_{\\rm exp}$\n(hr)")):
-            ax.text(x, 1.1e-3, t, ha="right", va="bottom", fontsize=7)
-        ax.set(title=f"{age * 1000:.0f} Myr" if age < 1 else f"{age:.0f} Gyr", xlabel="Separation (Arcsec)", xlim=(0.2, 7.4), ylim=(2e-5, 1e-1), xticks=(1, 2, 3, 4))
+            ax.text(x, 7e-4, t, ha="right", va="bottom", fontsize=7)
+        ax.set(title=f"{age * 1000:.0f} Myr" if age < 1 else f"{age:.0f} Gyr", xlabel="Separation (Arcsec)", xlim=(0.2, 7.4), ylim=(2e-5, 1e-2), xticks=(1, 2, 3, 4))
         ax.grid(alpha=0.25, lw=0.5)
         ax.tick_params(axis="x", top=False)
         top = ax.secondary_xaxis("top", functions=(lambda x: x * DISTANCE, lambda x: x / DISTANCE))
@@ -473,7 +476,7 @@ def main(argv):
            "teq_k": {str(s): float(equilibrium(s)) for s in (0.35, 0.58, 1.10, 1.85, 3.25, 3.85)}}
     for (k, a), track in tracks.items():
         cl, c = kinds[k][1], contrast(track, surface, 2, kinds[k][1])
-        q = at_masses(track, MASSES)
+        q = at_masses(track, sorted({*MASSES, *FINER.get(a, ())}))
         best = min(curve, key=lambda v: v[1])
         level = lambda f: limit(best[1] * f, contrast(track, surface, best[0], cl), track[:, 0])
         num[f"{k}_{a}gyr"] = {
