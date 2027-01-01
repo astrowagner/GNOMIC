@@ -81,18 +81,19 @@ def star_fwhm(med: np.ndarray, floor: float) -> Optional[float]:
     Returns
     -------
     fwhm : float or None
-        ``measure_fwhm`` of the cut. When that is None or under ``floor``, a bad pixel is brighter than the star: the
-        width is then measured on the 3 x 3 median of the central 120 x 120 px, and is None if still under ``floor``.
+        ``measure_fwhm`` of the cut. When that is None, under ``floor`` or over 10% off the width of the 3 x 3 median of the central
+        120 x 120 px, a bad or noisy pixel stands above the star: that width is then taken, None if it is under ``floor`` too.
     """
     f = measure_fwhm(med)
-    if f is None or f < floor:
-        r = med.shape[0] // 2
-        h = min(60, r)
-        c = med[r - h:r + h, r - h:r + h]
-        ok = np.isfinite(c)
-        f = measure_fwhm(np.where(ok, ndimage.median_filter(np.where(ok, c, 0.0), size=3), np.nan), r_max=h)
-        if f is not None and f < floor:
-            f = None
+    r = med.shape[0] // 2
+    h = min(60, r)
+    c = med[r - h:r + h, r - h:r + h]
+    ok = np.isfinite(c)
+    g = measure_fwhm(np.where(ok, ndimage.median_filter(np.where(ok, c, 0.0), size=3), np.nan), r_max=h)
+    if g is not None and g < floor:
+        g = None
+    if f is None or f < floor or (g is not None and abs(f - g) > 0.1 * g):
+        f = g
     return f
 
 
