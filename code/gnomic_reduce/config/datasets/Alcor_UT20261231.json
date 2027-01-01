@@ -16,6 +16,8 @@
   "bg_exclude_y": null,
   "n_stars": 1,
   "sides": ["SX"],
+  "star_method": "opposite",
+  "loop_width_max": 1.17,
   "pa_source": "auto",
   "split_nods": true,
   "radius": 440,

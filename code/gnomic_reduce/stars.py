@@ -14,6 +14,10 @@ region or of the frame's edge are never searched, and with ``star_guess`` only d
 ``star_search_r`` around the given positions are. The brightest peaks at least ``star_min_sep`` apart, up to ``n_stars``, whose peak
 is at least ``star_snr_min`` times the smoothed image's robust noise, are the star images.
 
+With ``star_method`` "opposite" (``run_opposite``) each coadd is instead compared with the opposite-nod coadds just before and after
+it, scaled to its sky level. Clouds change the sky's pattern within minutes by more than a faint star's peak, which the median of the
+whole sequence does not follow. The positions then need no second measurement (``refine``).
+
 Apertures: GNOMIC's cold field stops put SX below DX on the detector (smaller detector Y), so
 with ``n_stars`` = 2 the frame is split at ``aperture_split_y`` and each half is searched for one
 image: s1 = SX (below the split), s2 = DX (above it). By default the split is found from the data:
@@ -415,7 +419,7 @@ def refine(stack_path: str, shape: Tuple[int, int, int], bad_path: str, stars: S
         A copy of ``stars`` with new x, y and peak wherever an image was found within ``star_search_r`` of a nod position. The background
         is the median of up to 40 coadds of the other nod positions, those nearest in time to each 5-minute block.
     """
-    _, _, mains = aperture_good(stars, dict(st, loop_peak_min=None), split_y)
+    _, _, mains = aperture_good(stars, dict(st, loop_peak_min=None, loop_width_max=None), split_y)
     out = [[tuple(q) for q in s] for s in stars]
     t = np.asarray(t_s, float)
     reach, tasks, which = float(st["star_search_r"]), [], []
@@ -458,7 +462,8 @@ def refine(stack_path: str, shape: Tuple[int, int, int], bad_path: str, stars: S
     return out
 
 
-def open_loop(t_s: Sequence[float], x: Sequence[float], y: Sequence[float], peak: Sequence[float], st: Dict) -> np.ndarray:
+def open_loop(t_s: Sequence[float], x: Sequence[float], y: Sequence[float], peak: Sequence[float], st: Dict,
+              width: Optional[Sequence[float]] = None) -> np.ndarray:
     """Find the images of one aperture at one nod position that were taken with the adaptive optics loop open.
 
     Before each nod the loop opens, the image broadens and the star drifts by 10 px or more, for about 10 s. After the nod it takes
@@ -473,12 +478,15 @@ def open_loop(t_s: Sequence[float], x: Sequence[float], y: Sequence[float], peak
     peak : sequence of float
         Star peaks (``find_stars``), ADU.
     st : dict
-        Settings ``loop_peak_min``, ``loop_offset_max``, ``loop_window_min``, ``loop_guard`` and ``bin_max_gap_s``.
+        Settings ``loop_peak_min``, ``loop_width_max``, ``loop_offset_max``, ``loop_window_min``, ``loop_guard`` and ``bin_max_gap_s``.
+    width : sequence of float, optional
+        FWHM of the images, px; needed for ``loop_width_max``.
 
     Returns
     -------
     bad : ndarray of bool, shape (n,)
-        True where the peak is under ``loop_peak_min`` of the median within ``loop_window_min`` minutes, or the star is more than
+        True where the peak is under ``loop_peak_min`` of the median within ``loop_window_min`` minutes (with ``loop_width_max``: where
+        the width is over that many times its median and the 30th percentile of its visit, or not measured), or the star is more than
         ``loop_offset_max`` px from the median position of its visit, and for the ``loop_guard`` images on each side of those in
         the same visit. A visit ends at a pause longer than ``bin_max_gap_s``. The medians hold as long as the loop is closed
         most of the time; where it is open for most of a visit, only the peak shows it.
@@ -488,8 +496,19 @@ def open_loop(t_s: Sequence[float], x: Sequence[float], y: Sequence[float], peak
     if not t.size:
         return bad
     win = 60.0 * float(st["loop_window_min"])
+    wide = st.get("loop_width_max") if width is not None else None
+    w = np.asarray(width, float) if wide else None
+    visit = np.cumsum(np.r_[0, np.diff(t) > float(st["bin_max_gap_s"])])
     for i in range(t.size):
-        bad[i] = peak[i] < float(st["loop_peak_min"]) * np.median(peak[np.abs(t - t[i]) <= win])
+        near = np.abs(t - t[i]) <= win
+        if wide:
+            ref_w = np.median(w[near & np.isfinite(w)]) if np.isfinite(w[i]) else 0.0
+            own = w[(visit == visit[i]) & np.isfinite(w)]
+            if own.size:                                       # the sky's pattern shifts the measured width from visit to visit
+                ref_w = max(ref_w, min(np.percentile(own, 30), 1.35 * ref_w))
+            bad[i] = not w[i] <= float(wide) * ref_w
+        else:
+            bad[i] = peak[i] < float(st["loop_peak_min"]) * np.median(peak[near])
     guard = int(st["loop_guard"])
     for v in np.split(np.arange(t.size), np.nonzero(np.diff(t) > float(st["bin_max_gap_s"]))[0] + 1):
         ref = v[~bad[v]] if (~bad[v]).any() else v
@@ -580,13 +599,13 @@ def aperture_good(stars: Sequence[List], st: Dict, split_y: float = None,
         for i in sharp:
             if why[i][k] == "ok" and not any(np.hypot(*(pos[i] - c)) <= float(st["pos_tol"]) for c, _ in main):
                 why[i][k] = "position"
-        if t_s is not None and st.get("loop_peak_min") and main:
+        if t_s is not None and (st.get("loop_peak_min") or st.get("loop_width_max")) and main:
             group = nod_groups_of([c for c, _ in main], float(st["pos_tol"]))
             near = {i: group[int(np.argmin([np.hypot(*(pos[i] - c)) for c, _ in main]))] for i in sharp if why[i][k] == "ok"}
             for j in sorted(set(group)):
                 ii = [i for i in sorted(near) if near[i] == j]
                 for i, b in zip(ii, open_loop([t_s[i] for i in ii], [pos[i][0] for i in ii], [pos[i][1] for i in ii],
-                                              [stars[i][k][3] for i in ii], st)):
+                                              [stars[i][k][3] for i in ii], st, [fw[i] for i in ii])):
                     if b:
                         why[i][k] = "loop"
     good = [[w == "ok" for w in row] for row in why]
@@ -724,6 +743,134 @@ def run(stack_path: str, shape: Tuple[int, int, int], bad_path: str, st: Dict, l
                 out[i] = s
             if j % 10 == 0 or j == len(blocks):
                 log(f"  stars: {min(j * 16, n)}/{n} coadds")
+    return out
+
+
+def _opposite_task(args) -> List[Tuple[int, List]]:
+    """Measure the star of a block of coadds over the opposite nod's background (worker).
+
+    Parameters
+    ----------
+    args : tuple
+        ``(idxs, stack_path, shape, bad_path, side, refs, t_s, st)``: the coadds; the nod side (0, 1, or -1 when unknown) of every coadd;
+        per side, the coadds that may serve as its background; the mid-times, s.
+
+    Returns
+    -------
+    res : list of (int, list)
+        Coadd index and its star as ``run_opposite`` gives it.
+    """
+    idxs, stack_path, shape, bad_path, side, refs, t, st = args
+    mm = np.memmap(stack_path, np.float32, "r", shape=tuple(shape))
+    bad = np.load(bad_path, mmap_mode="r") if bad_path else np.zeros(shape[1:], bool)
+    reach, half, n = float(st["star_search_r"]), int(st["star_search_r"]) + 70, int(st["star_opp_n"])
+    blur = ndimage.gaussian_filter
+    res, cache = [], {}
+
+    def box(i, s):
+        """Box around nod position ``s`` in coadd ``i``, kept for the next coadds."""
+        if (i, s) not in cache:
+            if len(cache) > 300:
+                cache.clear()
+            cache[i, s] = np.array(mm[(i,) + where[s]])
+        return cache[i, s]
+    where = {}
+    for s, (gx, gy) in enumerate(st["star_guess"][:2]):
+        where[s] = (slice(max(int(gy) - half, 0), min(int(gy) + half, shape[1])), slice(max(int(gx) - half, 0), min(int(gx) + half, shape[2])))
+    for i in idxs:
+        s = int(side[i])
+        before, after = (refs[s][refs[s] < i][-n:], refs[s][refs[s] > i][:n]) if s >= 0 else ((), ())
+        if not len(before) and not len(after):
+            res.append((int(i), []))
+            continue
+        groups = [(float(np.mean(t[g])), np.mean([box(j, s) for j in g], axis=0)) for g in (before, after) if len(g)]
+        if len(groups) == 2:
+            (ta, a), (tb, b) = groups
+            w = (t[i] - ta) / (tb - ta)
+            if tb - ta > 600:                                  # a long break between them: the nearer one alone
+                w = float(w > 0.5)
+            ref = (1 - w) * a + w * b
+        else:
+            ref = groups[0][1]
+        y0, x0 = where[s][0].start, where[s][1].start
+        yy, xx = np.indices(ref.shape)
+        r0 = np.hypot(yy + y0 - st["star_guess"][s][1], xx + x0 - st["star_guess"][s][0])
+        img = box(i, s)
+        ok = ~np.asarray(bad[where[s]]) & np.isfinite(ref) & np.isfinite(img)
+        far = ok & (r0 > 60)
+        m = np.stack([ref[far], np.ones(far.sum()), xx[far], yy[far]], axis=1)[::5]
+        v, keep = img[far][::5], np.ones(m.shape[0], bool)
+        for _ in range(3):                                     # level, offset and tilt of the sky
+            c = np.linalg.lstsq(m[keep], v[keep], rcond=None)[0]
+            r = v - m @ c
+            keep = np.abs(r) < 4 * robust_sigma(r)
+        d = np.where(ok, img - c[0] * ref - c[1] - c[2] * xx - c[3] * yy, 0.0)
+        med = ndimage.median_filter(d, size=5)
+        d = np.where(np.abs(d - med) > 8 * robust_sigma(d[ok]), med, d)
+        g = {q: blur(d, q) / np.maximum(blur(ok.astype(np.float32), q), 0.05) for q in (3, 6, 12, 30)}
+        f = g[6] - g[30]
+        cy, cx = np.unravel_index(np.argmax(np.where(r0 <= reach, f, -np.inf)), f.shape)
+        for _ in range(8):
+            w = np.clip(f - 0.4 * f[int(round(cy)), int(round(cx))], 0, None) * (np.hypot(yy - cy, xx - cx) <= 22)
+            if w.sum() <= 0:
+                break
+            cy, cx = float((w * yy).sum() / w.sum()), float((w * xx).sum() / w.sum())
+        k = (int(round(cy)), int(round(cx)))
+        ring = (np.hypot(yy - cy, xx - cx) > 60) & (r0 < reach + 60)
+        snr = float(f[k] / robust_sigma(f[ring]))
+        if not snr >= float(st["star_opp_snr_min"]):
+            res.append((int(i), []))
+            continue
+        q = float((g[3][k] - g[30][k]) / (g[12][k] - g[30][k]))      # of a Gaussian image of sigma s: (s^2 + 144) / (s^2 + 9)
+        width = 2.3548 * np.sqrt((144 - 9 * q) / (q - 1)) if 1.02 < q < 15 else float("nan")
+        res.append((int(i), [(cx + x0, cy + y0, snr, float(f[k]), float(width))]))
+    return res
+
+
+def run_opposite(stack_path: str, shape: Tuple[int, int, int], bad_path: str, rows: Sequence[Dict], st: Dict, log=print) -> List[List]:
+    """Find the star of one aperture in every coadd, over the opposite nods just before and after it.
+
+    Parameters
+    ----------
+    stack_path, shape, bad_path
+        As for ``run``.
+    rows : sequence of dict
+        Coadd rows (``coadd.plan``) with ``offsets`` and ``t_mid_s``.
+    st : dict
+        Settings ``star_guess`` (the star at the smaller telescope offset in X first, then at the larger), ``star_search_r``,
+        ``star_opp_n``, ``star_opp_snr_min``, ``sides`` and ``workers``.
+    log : callable, default print
+        Progress output.
+
+    Returns
+    -------
+    stars : list of list
+        Per coadd, empty or one (x, y, snr, peak, fwhm): px; S/N and ADU of the image smoothed by 6 px (sigma); and a width, px, from the
+        ratio of two smoothings. The width serves to compare images with each other; ``products`` measures the FWHM.
+
+    Raises
+    ------
+    ValueError
+        Without one aperture, two guesses and two offsets in the headers.
+    """
+    key = {"SX": "LOFFSETX", "DX": "ROFFSETX"}[st["sides"][0]]
+    off = np.array([r["offsets"].get(key, np.nan) for r in rows], float)
+    lo, hi = np.nanpercentile(off, [5, 95]) if np.isfinite(off).any() else (0.0, 0.0)
+    if int(st["n_stars"]) != 1 or len(st.get("star_guess") or []) != 2 or not hi - lo > 1:
+        raise ValueError('star_method "opposite" needs n_stars 1, two positions in star_guess and nods in the headers\' ' + key)
+    side = np.where(np.abs(off - lo) < 0.25 * (hi - lo), 0, np.where(np.abs(off - hi) < 0.25 * (hi - lo), 1, -1))
+    t, n = np.array([r["t_mid_s"] for r in rows], float), len(rows)
+    steady = np.array([bool((side[max(i - 4, 0):i + 5] == side[i]).all()) for i in range(n)])      # not while the telescope moves
+    refs = [np.nonzero((side == 1 - s) & steady)[0] for s in (0, 1)]
+    log(f"  stars: {(side == 0).sum()} and {(side == 1).sum()} coadds at the two nods, {(side < 0).sum()} unknown; over the opposite nod")
+    blocks = [list(range(i, min(i + 32, n))) for i in range(0, n, 32)]
+    out: List[List] = [[] for _ in range(n)]
+    with ProcessPoolExecutor(max_workers=max(1, min(int(st["workers"]), len(blocks))), mp_context=mp.get_context("spawn")) as ex:
+        for j, res in enumerate(ex.map(_opposite_task, [(b, stack_path, tuple(shape), bad_path, side, refs, t, st) for b in blocks]), 1):
+            for i, s in res:
+                out[i] = s
+            if j % 20 == 0 or j == len(blocks):
+                log(f"  stars: {min(j * 32, n)}/{n} coadds")
     return out
 
 

@@ -52,6 +52,10 @@ GNOMIC_DEFAULTS: Dict[str, Any] = {
     "star_guess": None,         # optional [[x, y], ...] detector positions to search around (D, this frame)
     "star_search_r": 80.0,      # radius around each guess, pixels
     "star_bg_n": 50,            # coadds, drawn at random over the sequence, whose median is subtracted before star finding (0 = none)
+    "star_method": "median",    # "median": over the median of star_bg_n coadds; "opposite": over the opposite nods just before and
+                                # after (one aperture, star_guess for both nods, offsets in the headers), for clouds or faint stars
+    "star_opp_n": 8,            # ... coadds used on each side in time
+    "star_opp_snr_min": 8.0,    # ... least peak S/N
     "star_bg_seed": 1,          # seed of that draw
     "aperture_split_y": None,   # detector Y between SX (below) and DX (above); None = found from the data
     "nod_tol": 15.0,            # star positions within this many pixels belong to one nod position
@@ -63,6 +67,8 @@ GNOMIC_DEFAULTS: Dict[str, Any] = {
     "fwhm_max_ratio": 1.5,      # an image is good only with FWHM at most this times the aperture's median FWHM
     "loop_peak_min": 0.9,       # an image was taken with the adaptive optics loop open when its peak is under this share of the
                                 # median at its nod position within loop_window_min; None = no open-loop test
+    "loop_width_max": None,     # open when the image is this many times wider than that median, instead of the peak test: a cloud dims
+                                # the star but leaves its width; None = use loop_peak_min
     "loop_offset_max": 3.0,     # ... or when the star is farther than this (px) from the visit's median position
     "loop_window_min": 5.0,     # ... minutes
     "loop_guard": 1,            # ... and so were this many images on each side of it

@@ -449,9 +449,11 @@ def run(st: Dict, resume: bool = False, stop_after: Optional[str] = None, redo_f
             np.save(bad_path, cal["bad"])
     sstate = _load(work, "stars")
     if sstate is None:
-        found = stars.run(stack_path, shape, bad_path, st, log=log)
+        opposite = st["star_method"] == "opposite"
+        found = stars.run_opposite(stack_path, shape, bad_path, rows, st, log=log) if opposite \
+            else stars.run(stack_path, shape, bad_path, st, log=log)
         nod, table = stars.nod_positions(found, rows, st)
-        sstate = {"stars": found, "nod": nod, "table": table}
+        sstate = {"stars": found, "nod": nod, "table": table, "refined": opposite}
         _save(work, "stars", sstate)
         import csv
         with open(os.path.join(out, "nods.csv"), "x", newline="") as fh:
