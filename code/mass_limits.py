@@ -35,8 +35,11 @@ from scipy.interpolate import LinearNDInterpolator
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from gnomic_reduce.figures import style  # noqa: E402
 
-DISTANCE, AGE, AGE_ERROR = 24.45, 0.414, 0.023
-"""float : distance (pc), and age and its error (Gyr) of the Ursa Major group (Jones et al. 2015)."""
+DISTANCE, AGES, AGE = 24.45, (0.2, 0.4, 1.0), 0.4
+"""float, tuple of float, float : distance (pc), the ages (Gyr) computed, which span those published for the Ursa Major group, and the one
+adopted, close to the 414 +/- 23 Myr of Jones et al. (2015)."""
+MASSES = (1, 2, 5, 13, 30, 50, 65, 80)
+"""tuple of int : masses drawn, Jupiter masses; those outside the grid at an age are left out."""
 FLUX, T_STAR, THETA = 4.2, 9377.0, 1.149
 """float : the star's N' flux (Jy; Ertel et al. 2018), effective temperature (K) and angular diameter (mas; Boyajian et al. 2012)."""
 ALBEDO = 0.3
@@ -253,6 +256,95 @@ def limit(level, c, mass):
     return float(np.interp(np.log(level), np.log(c[i:i + 2]), mass[i:i + 2]))
 
 
+def at_masses(track, masses):
+    """Interpolate a track to chosen masses.
+
+    Parameters
+    ----------
+    track : ndarray, shape (m, 3)
+        From :func:`at_age`.
+    masses : sequence of float
+        Masses, Jupiter masses.
+
+    Returns
+    -------
+    picked : ndarray, shape (k, 3)
+        Mass, Tint and log g for the k masses inside the track.
+    """
+    q = np.array([x for x in masses if track[0, 0] <= x <= track[-1, 0]], float)
+    return np.c_[q, 10 ** np.interp(q, track[:, 0], np.log10(track[:, 1])), np.interp(q, track[:, 0], track[:, 2])]
+
+
+def spread(y, gap):
+    """Move label positions apart.
+
+    Parameters
+    ----------
+    y : ndarray
+        Positions wanted.
+    gap : float
+        Smallest distance allowed.
+
+    Returns
+    -------
+    moved : ndarray
+        Positions in the same order, pushed apart evenly where they were closer than `gap`.
+    """
+    order = np.argsort(y)
+    v = np.asarray(y, float)[order]
+    for _ in range(500):
+        for i in range(len(v) - 1):
+            short = gap - (v[i + 1] - v[i])
+            if short > 1e-6:
+                v[i], v[i + 1] = v[i] - short / 2, v[i + 1] + short / 2
+    out = np.empty_like(v)
+    out[order] = v
+    return out
+
+
+def draw(path, curve, adi, tracks, surface):
+    """Draw the contrast limits beside the contrasts of companions, one panel for each age.
+
+    Parameters
+    ----------
+    path : str
+        PNG file to write.
+    curve, adi : list of (float, float)
+        Separation (arcsec) and 5 sigma contrast of KLIP-TPE and of classical ADI.
+    tracks : dict of float to ndarray
+        Clear track (:func:`at_age`) for each age (Gyr).
+    surface : callable
+        Bobcat's surface flux (:func:`bobcat`).
+    """
+    plt = style()
+    sep = np.linspace(0.3, 3.95, 60)
+    color = dict(zip(MASSES, plt.get_cmap("viridis")(np.linspace(0, 0.85, len(MASSES)))))
+    text = {m: tuple(0.8 * c for c in col[:3]) for m, col in color.items()}                 # darker, to be read on white
+    fig, axes = plt.subplots(1, len(tracks), figsize=(7.2, 3.5), layout="constrained", sharey=True)
+    for ax, (age, track) in zip(axes, tracks.items()):
+        ax.semilogy(*np.array(adi).T, "o-", color="black", ms=2.5, lw=1.1, label="Classical ADI, 5σ")
+        ax.semilogy(*np.array(curve).T, "s-", color="#d95f02", ms=2.5, lw=1.6, label="KLIP-TPE, 5σ")
+        q = at_masses(track, MASSES)
+        both, inner = (np.array([contrast(q, surface, x, None, h) for x in sep]) for h in (True, False))
+        keep = np.isfinite(both).all(axis=0)
+        q, both, inner = q[keep], both[:, keep], inner[:, keep]
+        for k, y in enumerate(10 ** spread(np.log10(both[-1]), 0.29)):
+            m = int(q[k, 0])
+            ax.semilogy(sep, both[:, k], color=color[m], lw=1.3, label="Companions, Internal + Stellar Heat" if m == 5 else None)
+            ax.semilogy(sep, inner[:, k], color=color[m], lw=1, ls=":", label="Companions, Internal Heat Only" if m == 5 else None)
+            for x, t in zip((4.85, 6.25, 7.55), (f"{m}", f"{q[k, 1]:.0f}", f"{radius(m, q[k, 2]) / R_JUP:.2f}")):
+                ax.text(x, y, t, color=text[m], ha="right", va="center", fontsize=7)
+        for x, t in zip((4.95, 6.3, 7.65), ("$M$\n($M_{\\rm J}$)", "$T_{\\rm int}$\n(K)", "$R$\n($R_{\\rm J}$)")):
+            ax.text(x, 6e-4, t, ha="right", va="bottom", fontsize=7)
+        ax.set(title=f"{age * 1000:.0f} Myr" if age < 1 else f"{age:.0f} Gyr", xlim=(0.2, 7.8), ylim=(1e-7, 1e-1), xticks=(1, 2, 3, 4))
+        ax.grid(alpha=0.25, lw=0.5)
+    axes[0].set_ylabel("N′ Contrast")
+    axes[len(axes) // 2].set_xlabel("Separation (Arcsec)")
+    fig.legend(*axes[0].get_legend_handles_labels(), loc="outside lower center", ncols=4, fontsize=7)
+    fig.savefig(path, dpi=300)
+    plt.close(fig)
+
+
 def main(argv):
     """Compute the limits and draw the figure.
 
@@ -273,69 +365,39 @@ def main(argv):
     read = lambda f: list(csv.DictReader(open(f, newline="")))
     curve = [(float(q["sep_arcsec"]), float(q["contrast_5sigma"])) for q in read(klip)]
     adi = [(float(q["sep_arcsec"]), float(q["contrast_5sigma"])) for q in read(cadi) if q["partition"] == "ALL" and q["contrast_5sigma"] not in ("", "nan")]
-    tc, td = at_age(clear, AGE), at_age(cloudy, AGE)
+    kinds = {"clear": (clear, None), "cloudy": (cloudy, clouds)}
+    tracks = {(k, a): at_age(evolution, a) for k, (evolution, _) in kinds.items() for a in AGES}
     rows = []
     for s, c in curve:
         row = {"sep_arcsec": s, "sep_au": s * DISTANCE, "contrast_5sigma": c, "flux_mjy": c * FLUX * 1000, "teq_k": float(equilibrium(s))}
-        for name, track, cl, k in (("clear", tc, None, 1), ("cloudy", td, clouds, 1), ("clear_internal_only", tc, None, 0)):
-            m = row["mass_" + name] = limit(c, contrast(track, surface, s, cl, bool(k)), track[:, 0])
-            if k:                                                                           # temperature and radius of a companion at the limit
-                t, r = (np.interp(m, track[:, 0], q) for q in (track[:, 1], radius(track[:, 0], track[:, 2]) / R_JUP))
-                row["teff_k_" + name], row["radius_rjup_" + name] = ((t ** 4 + row["teq_k"] ** 4) ** 0.25, r) if np.isfinite(m) else (np.nan, np.nan)
-        for name, a in (("young", AGE - AGE_ERROR), ("old", AGE + AGE_ERROR)):
-            t = at_age(clear, a)
-            row["mass_clear_" + name] = limit(c, contrast(t, surface, s), t[:, 0])
+        for (k, a), track in tracks.items():
+            m = limit(c, contrast(track, surface, s, kinds[k][1]), track[:, 0])
+            t, r = (np.interp(m, track[:, 0], q) for q in (track[:, 1], radius(track[:, 0], track[:, 2]) / R_JUP))
+            row[f"mass_{k}_{a}gyr"] = m                                                     # infinite: above the grid
+            row[f"teff_k_{k}_{a}gyr"] = (t ** 4 + row["teq_k"] ** 4) ** 0.25 if np.isfinite(m) else np.nan
+            row[f"radius_rjup_{k}_{a}gyr"] = r if np.isfinite(m) else np.nan
         rows.append(row)
     with open(os.path.join(out, "mass_limits.csv"), "w", newline="") as fh:
         w = csv.DictWriter(fh, rows[0].keys())
         w.writeheader()
-        w.writerows({k: (f"{v:.4g}") for k, v in r.items()} for r in rows)
-    sep = np.linspace(0.3, 3.95, 60)
-    masses = (1, 2, 5, 13, 30, 50, 65)
-    pick = lambda track: np.c_[masses, 10 ** np.interp(masses, track[:, 0], np.log10(track[:, 1])), np.interp(masses, track[:, 0], track[:, 2])]
-    at = lambda s, heat=True, track=tc, cl=None: contrast(pick(track), surface, s, cl, heat)
-    both, inner = np.array([at(s) for s in sep]), np.array([at(s, False) for s in sep])
-    num = {"heaviest_in_grid": {"clear": float(tc[np.isfinite(contrast(tc, surface, 2)), 0].max()), "cloudy": float(td[np.isfinite(contrast(td, surface, 2, clouds)), 0].max())},
-           "tint_k": {str(m): float(t) for m, t in zip(masses, pick(tc)[:, 1])},
-           "radius_rjup": {str(m): float(r) for m, r in zip(masses, radius(pick(tc)[:, 0], pick(tc)[:, 2]) / R_JUP)},
-           "tint_k_cloudy": {str(m): float(t) for m, t in zip(masses, pick(td)[:, 1])},
-           "radius_rjup_cloudy": {str(m): float(r) for m, r in zip(masses, radius(pick(td)[:, 0], pick(td)[:, 2]) / R_JUP)},
-           "contrast_and_heating": {str(s): {str(m): [float(a), float(a / b - 1)] for m, a, b in zip(masses, at(s), at(s, False))} for s in (0.58, 1.10, 1.85, 3.25)},
-           "contrast_cloudy_1.85": {str(m): float(a) for m, a in zip(masses, at(1.85, True, td, clouds))},
-           "teq_k": {str(s): float(equilibrium(s)) for s in (0.35, 0.58, 1.10, 1.85, 3.25, 3.85)}}
+        w.writerows({k: f"{v:.4g}" for k, v in r.items()} for r in rows)
+    num = {"teq_k": {str(s): float(equilibrium(s)) for s in (0.35, 0.58, 1.10, 1.85, 3.25, 3.85)}}
+    for (k, a), track in tracks.items():
+        cl, c = kinds[k][1], contrast(track, surface, 2, kinds[k][1])
+        q = at_masses(track, MASSES)
+        best = min(curve, key=lambda v: v[1])
+        level = lambda f: limit(best[1] * f, contrast(track, surface, best[0], cl), track[:, 0])
+        num[f"{k}_{a}gyr"] = {
+            "heaviest_in_grid": float(track[np.isfinite(c), 0].max()),
+            "deepest_limit": {str(f): float(level(f)) for f in (0.59, 0.9, 1, 1.1, 1.5)},
+            "companions": {str(int(m)): {"tint_k": float(t), "radius_rjup": float(radius(m, g) / R_JUP),
+                                         "contrast": {str(s): float(contrast(np.array([[m, t, g]]), surface, s, cl)[0]) for s in (0.58, 1.85, 3.25)},
+                                         "contrast_internal_heat_only": float(contrast(np.array([[m, t, g]]), surface, 1, cl, False)[0])}
+                           for m, t, g in q}}
     with open(os.path.join(out, "mass_numbers.json"), "w") as fh:
-        json.dump(num, fh, indent=1)
-    plt = style()
-    fig, ax = plt.subplots(1, 2, figsize=(7.2, 3.3), layout="constrained", width_ratios=(1.35, 1))
-    ax[0].semilogy(*np.array(adi).T, "o-", color="black", ms=3, lw=1.2, label="Classical ADI, 5σ")
-    ax[0].semilogy(*np.array(curve).T, "s-", color="#d95f02", ms=3, lw=1.8, label="KLIP-TPE, 5σ")
-    for k, (m, col) in enumerate(zip(masses, plt.get_cmap("viridis")(np.linspace(0, 0.85, len(masses))))):
-        ax[0].semilogy(sep, both[:, k], color=col, lw=1.3, label="Companions, Internal + Stellar Heat" if k == 2 else None)
-        ax[0].semilogy(sep, inner[:, k], color=col, lw=1, ls=":", label="Companions, Internal Heat Only" if k == 2 else None)
-        y = both[-1, k] * {65: 1.35, 50: 0.95, 30: 0.72, 13: 0.9}.get(m, 1)
-        for x, q in zip((4.45, 5.3, 6.1), (f"{m}", f"{num['tint_k'][str(m)]:.0f}", f"{num['radius_rjup'][str(m)]:.2f}")):
-            ax[0].text(x, y, q, color=col if m < 65 else "#4f9a10", ha="right", va="center", fontsize=7)
-    for x, q in zip((4.45, 5.3, 6.1), ("$M$\n($M_{\\rm Jup}$)", "$T_{\\rm int}$\n(K)", "$R$\n($R_{\\rm Jup}$)")):
-        ax[0].text(x + 0.05, 4.2e-4, q, ha="right", va="bottom", fontsize=7)
-    ax[0].set(xlabel="Separation (Arcsec)", ylabel="N′ Contrast", xlim=(0.25, 6.3), ylim=(1e-7, 1e-1), xticks=(1, 2, 3, 4))
-    ax[0].legend(fontsize=7, loc="upper right")
-    top = 90
-    for name, col, mk, lab in (("clear", "#31688e", "o", "Clear Atmospheres"), ("cloudy", "#d95f02", "s", "Cloudy Atmospheres")):
-        x = np.array([[r["sep_au"], r["mass_" + name]] for r in rows])
-        f = np.isfinite(x[:, 1])
-        ax[1].plot(x[f, 0], x[f, 1], mk + "-", color=col, ms=4, lw=1.4, label=lab)
-        hv = num["heaviest_in_grid"][name]
-        ax[1].plot(x[~f, 0], np.full((~f).sum(), hv), mk, color=col, mfc="white", ms=4)
-        ax[1].errorbar(x[~f, 0], np.full((~f).sum(), hv), yerr=3, lolims=True, fmt="none", ecolor=col, lw=0.8, capsize=2)
-    ax[1].axhline(13, color="0.4", lw=1, ls="--")
-    ax[1].text(93, 14, "Deuterium Burning", ha="right", va="bottom", fontsize=7)
-    ax[1].plot([], [], "o", color="0.4", mfc="white", ms=4, label="Above the Models' Range")
-    ax[1].set(xlabel="Projected Separation (AU)", ylabel=r"Companion Mass ($M_{\rm Jup}$)", ylim=(0, top), xlim=(0, 97))
-    ax[1].legend(fontsize=7, loc="lower left", bbox_to_anchor=(0, 0.22))
-    for a in ax:
-        a.grid(alpha=0.25, lw=0.5)
-    fig.savefig(os.path.join(out, "fig_mass.png"), dpi=300)
-    plt.close(fig)
+        clean = lambda x: {k: clean(v) for k, v in x.items()} if isinstance(x, dict) else x if np.isfinite(x) else None
+        json.dump(clean(num), fh, indent=1)                                                 # null: outside the grid
+    draw(os.path.join(out, "fig_mass.png"), curve, adi, {a: tracks["clear", a] for a in AGES}, surface)
     return 0
 
 
