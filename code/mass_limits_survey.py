@@ -50,8 +50,6 @@ SUN_AGE = 4.57
 """float : age of the planets in LIGHT, Gyr."""
 INNER = 1.0
 """float : closest separation (arcsec) at which exposure times and masses reached are taken."""
-NEAR = (1.0, 3e-6)
-"""tuple of float : separation (arcsec) and contrast that NEAR reached at alpha Cen A in 77 hr with S/N of about 3 (Wagner et al. 2021)."""
 YLIM = (1e-7, 2e-1)
 """tuple of float : contrast range of all panels."""
 GAP = 0.43
@@ -325,7 +323,7 @@ def draw(path, panels, planets):
     places = (5.35, 6.5, 7.75, 9.05)
     for i, (ax, (target, star, curve, rows)) in enumerate(zip(axes.flat, panels)):
         x, c = curve.T
-        ax.semilogy(x, c, "-", color="#d95f02", lw=1.6, label="KLIP-TPE Limit of Merak in mJy, 5σ")
+        ax.semilogy(x, c, "-", color="#d95f02", lw=1.6, label="GNOMIC Limit From Merak, Same mJy, 5σ")
         ax.semilogy(x, c * np.sqrt(ml.EXPOSURE / ml.MAX_HOURS), "--", color="#d95f02", lw=1.2, label=f"Scaled to {ml.MAX_HOURS:.0f} hr")
         both = np.array([planets.contrast(star, rows, q) for q in sep])
         hours, where = best(star, rows, planets, curve)
@@ -343,8 +341,6 @@ def draw(path, panels, planets):
                 ax.text(q, 10 ** y[k], t, color=dark, ha="right", va="center", fontsize=6.5)
         for q, t in zip(places, ("$M$\n($M_{\\rm J}$)", "$R$\n($R_{\\rm J}$)", "$T_{\\rm eff}$\n(K)", "$t_{\\rm exp}$\n(hr)")):
             ax.text(q, 1.4e-1, t, ha="right", va="top", fontsize=6.5, linespacing=1.0)
-        if target.name == "α Cen A":
-            ax.plot(*NEAR, "*", color="black", ms=6, zorder=5, label="NEAR, 77 hr, S/N of 3")
         when = f"{target.age * 1000:.0f} Myr" if target.age < 1 else f"{target.age:g} Gyr"
         ax.set_title(f"{target.name}, {when}", fontsize=8)
         ax.set(xlim=(0.2, 9.2), ylim=YLIM, xticks=(1, 2, 3, 4))
@@ -361,7 +357,7 @@ def draw(path, panels, planets):
     for ax in axes[:, 0]:
         ax.set_ylabel("N′ Contrast")
     handles = {t: h for ax in axes.flat for h, t in zip(*ax.get_legend_handles_labels())}
-    fig.legend(handles.values(), handles.keys(), loc="outside lower center", ncols=4, fontsize=7)
+    fig.legend(handles.values(), handles.keys(), loc="outside lower center", ncols=3, fontsize=7)
     fig.savefig(path, dpi=300)
     plt.close(fig)
 
