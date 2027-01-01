@@ -12,7 +12,8 @@ those of ``merak_figures.py``. ``STAR`` is a key of ``STARS``, default ``merak``
 ``mass_numbers.json`` to ``OUT``, with ``_STAR`` added to the names for a star other than Merak.
 
 For another star, the limits are Merak's in mJy at the same separations in arcsec, divided by the star's flux. That holds where the
-background sets the noise; close to the star, where the residual starlight does, the limits would be worse for a brighter star.
+background sets the noise; close to the star, where the residual starlight does, the limits would be worse for a brighter star. The same
+holds for the limit scaled to 100 hr.
 
 Notes
 -----
@@ -78,6 +79,8 @@ class Star:
         Contrast at which the heads of the columns stand.
     au : tuple of float
         Ticks of the axis in AU.
+    deep : bool, default False
+        Whether to add the limit scaled to MAX_HOURS, to the figure and the numbers.
     """
 
     name: str
@@ -92,6 +95,7 @@ class Star:
     ylim: tuple
     header: float
     au: tuple
+    deep: bool = False
 
 
 STARS = {
@@ -103,18 +107,18 @@ STARS = {
     # Teff; the ratio is 0.88 for Merak and eps Eri. Teff, diameter and distance: Korolik et al. 2023. Ages: Mamajek & Hillenbrand 2008 and
     # Di Folco et al. 2004.
     "tau_cet": Star("τ Ceti", 3.652, 7.5, 5320.0, 2.019, (5.8, 10.0), (5.8, 10.0), (1, 2, 5, 10, 13, 15, 20, 30, 50, 65, 80),
-                    {5.8: (8, 9), 10.0: (11, 12)}, (1e-5, 3e-2), 1.1e-2, (2, 4, 6, 8, 10, 12, 14)),
+                    {5.8: (8, 9), 10.0: (11, 12)}, (1e-5, 3e-2), 1.1e-2, (2, 4, 6, 8, 10, 12, 14), True),
     # Flux: Ertel et al. 2020. Teff, distance and the age of 1.1 Gyr: Sanghi et al. 2026, arXiv:2602.23423. Diameter: from the 0.738 solar
     # radii of Rains et al. 2020. Age of 0.4 Gyr: the low end of 0.4 to 0.8 Gyr, Mamajek & Hillenbrand 2008.
     "eps_eri": Star("ε Eridani", 3.220, 7.4, 5062.0, 2.132, (0.4, 1.1), (0.4, 1.1), (1, 2, 3, 4, 5, 7, 10, 13, 30, 50, 80),
-                    {0.4: (1.5,)}, (1e-5, 3e-2), 1.3e-2, (2, 4, 6, 8, 10, 12)),
+                    {0.4: (1.5,)}, (1e-5, 3e-2), 1.3e-2, (2, 4, 6, 8, 10, 12), True),
 }
 """dict of str to Star : the stars this script knows."""
 EXPOSURE, SEP_TIME = 12579 / 2 / 3600, 2.0
 """float : exposure time behind the limits (hr, both apertures together on the star) and the separation (arcsec) that stands for the
 background limit."""
 MAX_HOURS = 100.0
-"""float : longest exposure time (hr) of the companions drawn."""
+"""float : longest exposure time (hr) of the companions drawn, and that of the deeper limit (``Star.deep``)."""
 T_GRID = (201.0, 2395.0)
 """tuple of float : range of Teff (K) taken from the atmosphere grids."""
 ALBEDO = 0.3
@@ -482,6 +486,9 @@ def draw(star, path, curve, adi, tracks, surface):
     for ax, (age, (q, hours)) in zip(axes, shown.items()):
         ax.semilogy(*np.array(adi).T, "o-", color="black", ms=2.5, lw=1.1, label="Classical ADI, 5σ")
         ax.semilogy(*np.array(curve).T, "s-", color="#d95f02", ms=2.5, lw=1.6, label="KLIP-TPE, 5σ")
+        if star.deep:
+            x, c = np.array(curve).T
+            ax.semilogy(x, c * np.sqrt(EXPOSURE / MAX_HOURS), "--", color="#d95f02", lw=1.3, label=f"KLIP-TPE Scaled to {MAX_HOURS:.0f} hr, 5σ")
         both = np.array([contrast(star, q, surface, x) for x in sep])
         for k, y in enumerate(10 ** spread(np.log10(both[-1]), gap)):
             m = q[k, 0]
@@ -557,6 +564,8 @@ def main(argv):
                                          "contrast": {str(s): float(contrast(star, np.array([[m, t, g]]), surface, s, cl)[0]) for s in (0.58, 1.85, 3.25)},
                                          "contrast_internal_heat_only": float(contrast(star, np.array([[m, t, g]]), surface, 1, cl, False)[0])}
                            for m, t, g in q}}
+        if star.deep:
+            num[f"{k}_{a}gyr"][f"deepest_limit_{MAX_HOURS:.0f}hr"] = float(level(np.sqrt(EXPOSURE / MAX_HOURS)))
     with open(os.path.join(out, f"mass_numbers{tail}.json"), "w") as fh:
         clean = lambda x: {k: clean(v) for k, v in x.items()} if isinstance(x, dict) else x if np.isfinite(x) else None
         json.dump(clean(num), fh, indent=1)                                                 # null: outside the grid
